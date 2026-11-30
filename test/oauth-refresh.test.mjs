@@ -221,16 +221,22 @@ test("没有 refresh_token 的号仍走原来的密码登录路径", async () =>
 
 // ── 判死语义 ─────────────────────────────────────────────────────────────────
 
-test("reauth_required 计入 authFails 并最终判死", async () => {
+test("reauth_required 连续三次才判 quota，前两次保留复活机会", async () => {
   const store = createInMemoryStatsStore();
   const email = "dead@example.com";
-  for (let i = 0; i < AUTH_FAIL_LIMIT; i++) {
+  const error = "refresh_token 已失效且没有保存密码，需要重新网页授权（reauth_required）";
+  for (let i = 0; i < 2; i++) {
     await recordQuotaCheck(
-      { email, error: "refresh_token 已失效且没有保存密码，需要重新网页授权（reauth_required）" },
+      { email, error, errorCode: "reauth_required" },
       { statsStore: store },
     );
+    assert.equal(accountDeadReason(email, store.state), "", "两次以内不判死");
   }
-  assert.equal(accountDeadReason(email, store.state), "auth");
+  await recordQuotaCheck(
+    { email, error, errorCode: "reauth_required" },
+    { statsStore: store },
+  );
+  assert.equal(accountDeadReason(email, store.state), "quota");
 });
 
 test("单独的 invalid_grant 不算判死：那只是中间过程，不是账号结局", async () => {

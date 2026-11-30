@@ -22,9 +22,8 @@
       <div class="tabs-bar">
         <div class="tabs" role="tablist" aria-label="功能">
           <button type="button" role="tab" class="tab active" aria-selected="true" data-tab="stats">总览 <span id="poolCount" class="count">0</span></button>
-          <button type="button" role="tab" class="tab" aria-selected="false" data-tab="images">图片 <span id="imageCount" class="count">0</span></button>
-          <button type="button" role="tab" class="tab" aria-selected="false" data-tab="live">运行</button>
-          <button type="button" role="tab" class="tab" aria-selected="false" data-tab="logs">日志</button>
+          <button type="button" role="tab" class="tab" aria-selected="false" data-tab="images">图片资源 <span id="imageCount" class="count">0</span></button>
+          <button type="button" role="tab" class="tab" aria-selected="false" data-tab="runLogs">运行日志</button>
           <button type="button" role="tab" class="tab" aria-selected="false" data-tab="settings">设置</button>
         </div>
         <button id="goImport" type="button" class="btn primary nav-import" title="粘贴账号文本或选择 TXT 文件，批量导入并自动授权入池">+ 导入账号</button>
@@ -37,7 +36,7 @@
             <div id="batchStatus" class="batch-status tiny" role="status" aria-live="polite"></div>
           </div>
           <div class="pool-actions">
-            <button id="refreshAllPool" type="button" class="btn primary small" title="逐个验证 Token，过期的自动重新登录，并各查一次剩余生图额度">全部检测额度</button>
+            <button id="refreshAllPool" type="button" class="btn primary small" title="按账号状态智能刷新：Token 有效只查额度，Token 过期才重新登录，然后各查一次剩余生图额度">全部刷新</button>
             <button id="syncProviders" type="button" class="btn secondary small">同步到 Providers</button>
             <button id="refreshAccounts" type="button" class="btn quiet small" title="重新读取本机号池文件，不请求上游">刷新列表</button>
           </div>
@@ -58,8 +57,8 @@
         </div>
 
         <div class="section-head with-top">
-          <h3>额度统计</h3>
-          <span class="muted tiny">实时读取 ChatGPT Web 端的 <code>image_gen</code> 额度；未检测或查询失败时如实展示，绝不伪造数值</span>
+          <h3>额度与账号健康</h3>
+          <span class="muted tiny">实时读取 ChatGPT Web 端的 <code>image_gen</code> 额度；失效分类只影响派活，账号仍在池里，点 chip 可只选这一类</span>
         </div>
         <div class="stats-grid" id="statsCards" aria-label="额度统计概览">
           <article class="stat-card">
@@ -94,11 +93,16 @@
           </article>
         </div>
 
+        <div id="compositionBar" class="composition" aria-label="账号构成"></div>
+        <div id="recoverableLine" class="recoverable-line" role="status"></div>
+        <div id="deadGroups" class="dead-chips" aria-label="失效账号分类"></div>
+
         <div class="insights">
           <article class="insight-card">
             <div class="insight-head">
               <h3>调用趋势</h3>
               <div class="insight-tools">
+                <span class="history-legend" aria-hidden="true"><i class="legend-dot ok"></i>成功<i class="legend-dot fail"></i>失败</span>
                 <span id="insightRange" class="muted tiny"></span>
                 <select id="historyPeriod" aria-label="趋势粒度">
                   <option value="day">按日</option>
@@ -115,24 +119,18 @@
               <h3>失败原因</h3>
               <span id="insightFailTotal" class="muted tiny"></span>
             </div>
-            <div id="failBreakdown" class="fail-breakdown"></div>
+            <div id="failBreakdown" class="fail-donut"></div>
           </article>
         </div>
         <div id="statsHint" class="stats-hint hidden" role="status"></div>
 
-        <div id="poolDeadHead" class="section-head with-top">
-          <h2>失效账号分类</h2>
-          <span class="muted tiny">判死只是不再派活，账号仍在池子里；点分类可只选这一类</span>
-        </div>
-        <div id="deadGroups" class="dead-groups"></div>
-
         <div id="poolListHead" class="section-head with-top">
           <h2>账号列表</h2>
           <div class="pool-actions">
-            <button id="refreshStatsQuota" type="button" class="btn quiet small" title="只重新查一遍剩余生图额度，不动 Token、不重新登录">刷新全部额度</button>
+            <button id="refreshStatsQuota" type="button" class="btn quiet small" title="只重新查一遍剩余生图额度，不预验证 Token、不主动重登">全部仅查额度</button>
           </div>
         </div>
-        <p class="muted tiny" id="tableHint">点表头排序；勾选左侧复选框可批量检测额度或批量删除；点分组标题可折叠</p>
+        <p class="muted tiny" id="tableHint">点表头排序；勾选左侧复选框可批量刷新、仅查额度或删除；点分组标题可折叠</p>
         <div id="poolFilterBar" class="pool-filter">
           <input id="poolSearch" type="search" class="pool-search" spellcheck="false" autocomplete="off" aria-label="搜索账号" placeholder="搜索打码邮箱或槽位号…">
           <label class="filter-field">分组
@@ -155,7 +153,8 @@
         </div>
         <div id="poolBatchBar" class="batch-bar">
           <span id="poolBatchCount" class="batch-count">已选 0 个</span>
-          <button id="poolBatchCheck" type="button" class="btn secondary small">批量检测额度</button>
+          <button id="poolBatchAuth" type="button" class="btn primary small" title="按账号状态智能刷新：Token 有效只查额度，Token 过期才验证/续期授权，然后各查一次生图额度">刷新（授权+额度）</button>
+          <button id="poolBatchCheck" type="button" class="btn secondary small" title="只查生图额度，不预验证 Token；探测中被 401 打回时仍会自动重登一次">仅查额度</button>
           <span class="batch-split" role="group" aria-label="批量设分级">
             <span class="muted tiny">分级</span>
             <button type="button" class="btn quiet small batch-tier" data-tier="S">S</button>
@@ -169,6 +168,10 @@
           <span id="poolBatchStatus" class="batch-status" role="status" aria-live="polite"></span>
           <label class="inline-check"><input type="checkbox" id="poolPickAll"> <span>全选当前列表</span></label>
         </div>
+        <p class="batch-hint" id="poolBatchHint">
+          <strong>刷新（授权+额度）</strong>会先看本地 Token：有效的只查额度，过期/未知的才走一次完整登录（密码 + 2FA），然后统一查额度 —— 一步同时刷新授权与额度。
+          <strong>仅查额度</strong>不预验证 Token，只探 chatgpt.com；探测中被 401 打回时仍会自动重登一次。两者共用同一条服务端链路，区别只在“是否主动续期”。
+        </p>
         <div id="poolList" class="table-wrap pool-table-wrap">
           <table class="pool-table">
             <colgroup>
@@ -192,10 +195,10 @@
         </div>
       </section>
 
-      <section id="livePanel" class="panel hidden" role="tabpanel">
+      <section id="runLogsPanel" class="panel hidden" role="tabpanel">
         <div class="section-head overview-head">
           <div>
-            <h2>运行面板</h2>
+            <h2>运行日志</h2>
             <div id="liveStatus" class="batch-status tiny" role="status" aria-live="polite"></div>
           </div>
           <div class="pool-actions">
@@ -220,16 +223,83 @@
             <div id="liveBatches" class="fail-breakdown"></div>
           </article>
         </div>
+
         <div class="section-head with-top">
-          <h2>实时请求</h2>
-          <span id="liveLogInfo" class="muted tiny"></span>
+          <h2>统一日志</h2>
+          <div class="head-side">
+            <span class="muted tiny" id="logsInfo">…</span>
+            <label class="filter-field">类型
+              <select id="logsSource" class="num-input">
+                <option value="">全部</option>
+                <option value="image">图片请求</option>
+                <option value="text">文本请求</option>
+                <option value="pool">池事件</option>
+                <option value="cleanup">清理</option>
+                <option value="imageError">生图错误</option>
+              </select>
+            </label>
+            <label class="inline-check"><input type="checkbox" id="logsOnlyFail"> <span>只看失败</span></label>
+            <button id="logsRefresh" type="button" class="btn quiet small">刷新</button>
+          </div>
         </div>
-        <div class="table-wrap live-wrap">
-          <table class="live-table">
-            <thead><tr><th>时间</th><th>类型</th><th>账号</th><th>结果</th><th>耗时</th><th>详情</th></tr></thead>
-            <tbody id="liveRows"></tbody>
+        <div class="table-wrap runlogs-wrap">
+          <table class="pool-table runlogs-table">
+            <colgroup>
+              <col class="col-log-time"><col class="col-log-type"><col class="col-log-who">
+              <col class="col-log-result"><col class="col-log-ms"><col>
+            </colgroup>
+            <thead>
+              <tr><th>时间</th><th>类型</th><th>账号</th><th>结果</th><th>耗时</th><th>摘要</th></tr>
+            </thead>
+            <tbody id="logsRows"></tbody>
           </table>
         </div>
+        <p class="footnote">请求（图片 / 文本）、池事件、清理、生图错误按时间倒序合成一条时间轴，最多显示 300 条。请求与池事件是进程内 ring（重启即清）；清理与生图错误落盘在 <code>~/.magpie-gptfree/</code>。实时开关只增量追加请求，池事件 / 清理 / 错误请点「刷新」。账号一律显示槽位号，不出现邮箱明文。</p>
+
+        <details class="log-details">
+          <summary>清理日志 <span id="cleanupLogInfo" class="muted tiny">自动清理与手动删除都会记一条，只留最近 500 条</span></summary>
+          <div class="log-details-actions">
+            <button id="cleanupLogRefresh" type="button" class="btn quiet small">刷新</button>
+            <button id="cleanupLogClear" type="button" class="btn quiet small danger-text">清空日志</button>
+          </div>
+          <div class="table-wrap cleanup-log-wrap">
+            <table class="pool-table cleanup-table">
+              <colgroup>
+                <col class="col-log-time"><col class="col-log-trigger"><col class="col-log-num">
+                <col class="col-log-num"><col class="col-log-num"><col>
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>时间</th><th>触发方式</th><th>删除</th><th>释放</th><th>失败</th><th>参数</th>
+                </tr>
+              </thead>
+              <tbody id="cleanupLogRows"></tbody>
+            </table>
+          </div>
+          <p class="footnote">日志只记数量、释放空间和触发方式，不记文件名与账号信息；文件在 <code>~/.magpie-gptfree/cleanup-log.jsonl</code>。</p>
+        </details>
+
+        <details class="log-details">
+          <summary>生图错误日志 <span id="imageErrorLogInfo" class="muted tiny">每个账号失败都会记一条，只留最近 500 条</span></summary>
+          <div class="log-details-actions">
+            <button id="imageErrorLogRefresh" type="button" class="btn quiet small">刷新</button>
+            <button id="imageErrorLogClear" type="button" class="btn quiet small danger-text">清空日志</button>
+          </div>
+          <div class="table-wrap cleanup-log-wrap">
+            <table class="pool-table cleanup-table">
+              <colgroup>
+                <col class="col-log-time"><col><col class="col-log-trigger"><col class="col-log-num"><col>
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>时间</th><th>账号 / 整单</th><th>错误码</th><th>状态</th><th>耗时与上游原文</th>
+                </tr>
+              </thead>
+              <tbody id="imageErrorLogRows"></tbody>
+            </table>
+          </div>
+          <p class="footnote">只记失败、不记成功。账号用槽位号（<code>s</code> + 邮箱哈希前 10 位），不落邮箱明文；上游原文会先去掉 token / 邮箱 / 链接再截断。<strong>整单</strong>那行是一次请求的汇总：试了几个号 / 池子一共几个号，小字「N 个号没轮到」说明 55 秒预算在它们身上没来得及用。<strong>状态</strong>列左边是我们返回给客户端的码，右边小字是上游<em>真实</em>返回的码 —— 上游 200 + 一段文字时两者不一样。文件在 <code>~/.magpie-gptfree/image-errors.jsonl</code>。</p>
+        </details>
       </section>
 
       <section id="imagesPanel" class="panel hidden" role="tabpanel">
@@ -311,88 +381,6 @@
         </div>
       </section>
 
-      <section id="logsPanel" class="panel hidden" role="tabpanel">
-        <p class="intro">池事件、请求尝试、生图失败、清理记录按时间排在一起。<strong>池事件</strong>与<strong>请求</strong>是进程内 ring，重启即清；<strong>生图错误</strong>与<strong>清理</strong>落盘，只留最近 500 条。</p>
-
-        <div class="section-head">
-          <h2>全部日志</h2>
-          <div class="head-side">
-            <span class="muted tiny" id="logsInfo">…</span>
-            <label class="filter-field">来源
-              <select id="logsSource" class="num-input">
-                <option value="">全部</option>
-                <option value="pool">池事件</option>
-                <option value="request">请求</option>
-                <option value="image">生图错误</option>
-                <option value="cleanup">清理</option>
-              </select>
-            </label>
-            <label class="inline-check"><input type="checkbox" id="logsOnlyFail"> <span>只看失败</span></label>
-            <button id="logsRefresh" type="button" class="btn quiet small">刷新</button>
-          </div>
-        </div>
-        <div class="table-wrap cleanup-log-wrap">
-          <table class="pool-table cleanup-table">
-            <colgroup>
-              <col class="col-log-time"><col class="col-log-trigger"><col class="col-log-trigger"><col>
-            </colgroup>
-            <thead>
-              <tr><th>时间</th><th>来源</th><th>账号</th><th>摘要</th></tr>
-            </thead>
-            <tbody id="logsRows"></tbody>
-          </table>
-        </div>
-        <p class="footnote">四路数据按时间倒序合并，最多显示 300 条。池事件与请求是本进程内存里的（重启清空；热更新时新旧 host 各记各的），生图错误与清理落盘在 <code>~/.magpie-gptfree/</code>。账号一律显示槽位号，不出现邮箱明文。</p>
-
-        <div class="section-head with-top">
-          <h2>清理日志</h2>
-          <div class="head-side">
-            <span class="muted tiny" id="cleanupLogInfo">自动清理与手动删除都会记一条，只留最近 500 条</span>
-            <button id="cleanupLogRefresh" type="button" class="btn quiet small">刷新</button>
-            <button id="cleanupLogClear" type="button" class="btn quiet small danger-text">清空日志</button>
-          </div>
-        </div>
-        <div class="table-wrap cleanup-log-wrap">
-          <table class="pool-table cleanup-table">
-            <colgroup>
-              <col class="col-log-time"><col class="col-log-trigger"><col class="col-log-num">
-              <col class="col-log-num"><col class="col-log-num"><col>
-            </colgroup>
-            <thead>
-              <tr>
-                <th>时间</th><th>触发方式</th><th>删除</th><th>释放</th><th>失败</th><th>参数</th>
-              </tr>
-            </thead>
-            <tbody id="cleanupLogRows"></tbody>
-          </table>
-        </div>
-        <p class="footnote">日志只记数量、释放空间和触发方式，不记文件名与账号信息；文件在 <code>~/.magpie-gptfree/cleanup-log.jsonl</code>。</p>
-
-        <div class="section-head with-top">
-          <h2>生图错误日志</h2>
-          <div class="head-side">
-            <span class="muted tiny" id="imageErrorLogInfo">每个账号失败都会记一条，只留最近 500 条</span>
-            <button id="imageErrorLogRefresh" type="button" class="btn quiet small">刷新</button>
-            <button id="imageErrorLogClear" type="button" class="btn quiet small danger-text">清空日志</button>
-          </div>
-        </div>
-        <div class="table-wrap cleanup-log-wrap">
-          <table class="pool-table cleanup-table">
-            <colgroup>
-              <col class="col-log-time"><col><col class="col-log-trigger"><col class="col-log-num"><col>
-            </colgroup>
-            <thead>
-              <tr>
-                <th>时间</th><th>账号 / 整单</th><th>错误码</th><th>状态</th><th>耗时与上游原文</th>
-              </tr>
-            </thead>
-            <tbody id="imageErrorLogRows"></tbody>
-          </table>
-        </div>
-        <p class="footnote">只记失败、不记成功。账号用槽位号（<code>s</code> + 邮箱哈希前 10 位），不落邮箱明文；上游原文会先去掉 token / 邮箱 / 链接再截断。<strong>整单</strong>那行是一次请求的汇总：试了几个号 / 池子一共几个号，小字「N 个号没轮到」说明 55 秒预算在它们身上没来得及用。<strong>状态</strong>列左边是我们返回给客户端的码，右边小字是上游<em>真实</em>返回的码 —— 上游 200 + 一段文字时两者不一样。文件在 <code>~/.magpie-gptfree/image-errors.jsonl</code>。</p>
-
-      </section>
-
       <section id="settingsPanel" class="panel hidden" role="tabpanel">
         <div class="section-head overview-head">
           <div>
@@ -436,6 +424,37 @@
           </article>
         </div>
 
+        <article class="settings-card with-top" id="sweepCard">
+          <h3>定时巡检</h3>
+          <p class="settings-note">按恢复价值挑号：额度归零且已过重置时间 → 从未检测 → 连续失败待定 → 快照过期 → 判死待复活。额度探测不登录；只有「本地 token 过期且带 refresh_token」的号会被主动续期，<strong>绝不跑密码 / MFA</strong>。</p>
+          <div class="settings-row policy-flags">
+            <label class="inline-check"><input type="checkbox" id="policySweepEnabled"> <span>启用定时巡检</span></label>
+            <label class="filter-field">间隔（分钟） <input id="policySweepInterval" type="number" min="1" max="1440" class="num-input"></label>
+            <label class="filter-field">每轮查额度 <input id="policySweepLimit" type="number" min="1" max="50" class="num-input"></label>
+            <label class="filter-field">每轮续期 <input id="policySweepAuthLimit" type="number" min="0" max="10" class="num-input"></label>
+          </div>
+          <div class="settings-row policy-flags">
+            <label class="filter-field">授权处理
+              <select id="policySweepAuthMode" class="num-input" title="决定巡检时要不要碰授权">
+                <option value="off">只查额度（不登录）</option>
+                <option value="on_error">额度异常时重登</option>
+                <option value="refresh">额外续期过期授权（推荐）</option>
+              </select>
+            </label>
+            <label class="inline-check"><input type="checkbox" id="policySweepAutoScale"> <span>按待检量自动扩容</span></label>
+            <label class="filter-field">上限 <input id="policySweepMaxLimit" type="number" min="1" max="30" class="num-input"></label>
+            <label class="filter-field">判死复活（小时） <input id="policySweepDeadRetryHours" type="number" min="0" max="720" class="num-input" title="0 = 不自动重试"></label>
+          </div>
+          <p class="settings-hint" id="sweepCoverage"></p>
+          <div class="settings-row">
+            <button id="sweepRunNow" type="button" class="btn secondary small">立即巡检</button>
+            <button id="sweepApplyRecommend" type="button" class="btn quiet small">应用推荐值</button>
+            <button id="sweepSave" type="button" class="btn secondary small">保存巡检设置</button>
+            <span id="sweepStatus" class="batch-status" role="status" aria-live="polite"></span>
+          </div>
+          <p class="settings-hint">同一错误码连续 3 次才判「额度连续失败」；同一错误码在 30 分钟内涉及 ≥3 个账号时视为上游系统性故障，本轮不计判死。判死后 24 小时（可关）允许慢速重试一次，成功自动复活。</p>
+        </article>
+
         <article class="settings-card with-top">
           <h3>调度策略</h3>
           <p class="settings-note">权重怎么算。<strong>默认全部关闭</strong> —— 关着的时候选号行为和 0.10.x 完全一致。改完立刻生效，下一次请求就按新策略选号，不用重启宿主。</p>
@@ -462,12 +481,6 @@
             </label>
             <label class="inline-check"><input type="checkbox" id="policyRespectPreferred"> <span>首选号可领跑</span></label>
           </div>
-          <div class="settings-row policy-flags">
-            <label class="inline-check"><input type="checkbox" id="policySweepEnabled"> <span>定时巡检额度</span></label>
-            <label class="filter-field">间隔（分钟） <input id="policySweepInterval" type="number" min="1" max="1440" class="num-input"></label>
-            <label class="filter-field">每轮查几个 <input id="policySweepLimit" type="number" min="1" max="50" class="num-input"></label>
-          </div>
-          <p class="settings-hint">巡检只查额度，不登录、不触发 MFA。改完间隔会立刻重排定时器。</p>
           <div class="settings-row">
             <label class="filter-field">S <input id="policyWeightS" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
             <label class="filter-field">A <input id="policyWeightA" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
@@ -490,7 +503,7 @@
           </div>
         </article>
 
-        <p class="footnote with-top">清理日志和生图错误日志已合并到 <button id="goLogs" type="button" class="btn quiet small">日志</button> 页。</p>
+        <p class="footnote with-top">清理日志和生图错误日志已合并到 <button id="goLogs" type="button" class="btn quiet small">运行日志</button> 页。</p>
       </section>
 
       <section id="importPanel" class="panel hidden" role="tabpanel">

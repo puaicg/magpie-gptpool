@@ -10,6 +10,10 @@
 import { createGuiService } from "../lib/gui-service.mjs";
 import { createInMemoryStatsStore } from "../lib/pool-stats.mjs";
 import { accountSlotTag } from "../lib/pool-connection.mjs";
+import { recordRequest } from "../lib/request-log.mjs";
+import { recordPoolEvent } from "../lib/pool-events.mjs";
+import { appendImageErrorLog } from "../lib/image-error-log.mjs";
+import { appendCleanupLog } from "../lib/cleanup-log.mjs";
 import { deflateSync } from "node:zlib";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -48,6 +52,7 @@ const demo = [
   { email: "november.demo@gmail.com", quota: 16, plan: "plus", success: 8, fail: 0, expired: true },
   { email: "oscar.demo@gmail.com", quota: 0, plan: "free", success: 0, fail: 0, deadAt: daysAgo(2), authFails: 3 },
   { email: "papa.demo@gmail.com", quota: 0, plan: "free", success: 0, fail: 15, never: true },
+  { email: "quebec.demo@gmail.com", quota: 0, plan: "free", success: 2, fail: 9, quotaDead: true },
 ];
 
 const rows = demo.map((a, i) => ({
@@ -59,18 +64,19 @@ const rows = demo.map((a, i) => ({
 
 const statsStore = createInMemoryStatsStore();
 statsStore.state.totals = { successCalls: 0, failCalls: 0 };
-for (const a of demo) {
+for (const [index, a] of demo.entries()) {
   const tag = accountSlotTag(a.email);
-  const checkedAt = daysAgo(0);
+  const checkedAt = iso(now - 3 * 3600_000);
   const entry = {
     planType: a.plan,
     imageQuota: a.quota,
-    quotaCheckedAt: a.quota === null && !a.quotaError ? null : checkedAt,
-    quotaError: a.quotaError || null,
+    // 让「额度利用率」有数：检测时比现在多 3 次。
+    quotaAtCheck: typeof a.quota === "number" && index < 4 ? a.quota + 3 : null,
+    quotaCheckedAt: a.quota === null && !a.quotaError && !a.quotaDead ? null : checkedAt,
     successCalls: a.success,
     failCalls: a.fail,
     lastSuccessAt: a.success ? daysAgo(1) : null,
-    lastUsedAt: a.success ? daysAgo(1) : null,
+    lastUsedAt: a.success ? iso(now - 2 * 3600_000) : null,
     lastErrorCode: a.fail ? "rate_limited" : null,
     lastErrorAt: a.fail ? daysAgo(1) : null,
     limitedAt: a.limited ? daysAgo(0) : null,
@@ -79,6 +85,13 @@ for (const a of demo) {
     deadAt: a.deadAt || null,
     authFails: a.authFails || 0,
     failSince: a.never ? daysAgo(5) : null,
+    // 额度连续失败：和 auth 死号分开，面板上会单独一类。
+    quotaErrorCode: a.quotaDead ? "unauthorized" : null,
+    quotaErrorStreak: a.quotaDead ? 3 : 0,
+    quotaDeadAt: a.quotaDead ? daysAgo(0) : null,
+    quotaError: a.quotaDead
+      ? "网页鉴权 401（Token 无 chatgpt.com 网页权限或已失效）"
+      : (a.quotaError || null),
   };
   statsStore.state.accounts[tag] = entry;
   statsStore.state.totals.successCalls += a.success;
@@ -101,6 +114,33 @@ for (let i = 13; i >= 0; i--) {
   };
 }
 statsStore.state.history = history;
+statsStore.state.totals.textSuccessCalls = Object.values(history).reduce((n, h) => n + h.textSuccess, 0);
+statsStore.state.totals.textFailCalls = Object.values(history).reduce((n, h) => n + h.textFail, 0);
+
+// ---------- 运行日志演示数据 ----------
+// 统一时间轴要同时看到图片、文本、池事件、清理、生图错误五类，截图才有说服力。
+const tags = rows.map((row) => accountSlotTag(row.email));
+const demoRequests = [
+  { kind: "image", ok: true, tag: tags[0], ms: 32400, model: "gpt-image-2", n: 1, status: 200 },
+  { kind: "image", ok: true, tag: tags[1], ms: 29800, model: "gpt-image-2", n: 1, status: 200 },
+  { kind: "text", ok: true, tag: tags[2], ms: 1180, model: "gpt-5" },
+  { kind: "image", ok: false, tag: tags[4], ms: 60120, code: "worker_hang", status: 504, upstreamStatus: 504 },
+  { kind: "image", ok: true, tag: tags[3], ms: 41200, model: "gpt-image-2", n: 2, status: 200 },
+  { kind: "text", ok: false, tag: tags[5], ms: 2300, code: "rate_limited", status: 429, upstreamStatus: 429 },
+  { kind: "image", ok: true, tag: tags[6], ms: 27500, model: "gpt-image-2", n: 1, status: 200 },
+];
+demoRequests.forEach((entry, index) => {
+  recordRequest(entry, { nowMs: now - (index + 1) * 75_000 });
+});
+recordPoolEvent("sweep.run", {
+  count: 4, limit: 4, ms: 1260, ok: true, reason: "2 个号恢复了额度",
+}, { nowMs: now - 4 * 60_000 });
+recordPoolEvent("policy.change", {
+  strategy: "quotaFirst", keys: ["sweep"],
+}, { nowMs: now - 26 * 60_000 });
+recordPoolEvent("account.parked", {
+  tag: tags[8], until: iso(now + 3 * 3600_000), reason: "额度检测：被上游限流",
+}, { nowMs: now - 31 * 60_000 });
 
 // ---------- 假图片 ----------
 // 图片页要真文件才有缩略图，所以现造几张纯色 PNG（不引任何依赖，手工拼 PNG 分块）。
@@ -173,6 +213,20 @@ for (let i = 0; i < 34; i++) {
   await writeFile(file, solidPng(size, size, PALETTE[i % PALETTE.length]));
   await utimes(file, new Date(mtime), new Date(mtime));
 }
+// 生图错误 / 清理日志：落盘在临时 HOME 里，用来演示「运行日志」页的可展开明细。
+await appendImageErrorLog({
+  kind: "account", code: "worker_hang", tag: tags[4], requestId: "demo0001",
+  status: 504, upstreamStatus: 504, message: "上游 60 秒未返回首帧，本地掐断",
+}, { nowMs: now - 8 * 60_000 });
+await appendImageErrorLog({
+  kind: "request", code: "quota_exhausted", requestId: "demo0001",
+  attempted: 4, poolSize: rows.length, skipped: 0, ms: 55000,
+  status: 502, upstreamStatus: 200, message: "试了 4 个号都没额度，整单失败",
+}, { nowMs: now - 8 * 60_000 });
+await appendCleanupLog({
+  trigger: "auto", deleted: 3, bytes: 2_457_600, failed: 0, days: 7,
+  window: { from: 2, to: 6 },
+}, { nowMs: now - 2 * 3600_000 });
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, async () => {
     await rm(imageHome, { recursive: true, force: true });

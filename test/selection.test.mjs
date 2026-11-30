@@ -456,26 +456,31 @@ test("a healthy quota check revives an account killed by failed re-auth", async 
 });
 
 // 额度检测里也会整条授权链路失败（Token 过期 → 重新登录 → MFA 403）。
-// 这类号再试还是这样，就该自己走到「已失效」，不用人工判断。
-test("repeated auth failures during a quota check mark the account dead", async () => {
+// 规则是「同一个错误码连续 3 次」才判死：第一次重登通常能救回来，
+// 给「探测 → 重登 → 再探」留出两个完整来回。
+test("three identical auth failures during a quota check mark the account quota-dead", async () => {
   const store = createInMemoryStatsStore();
   const email = "mfa@example.com";
   const tag = accountSlotTag(email);
   const error = "DSH HTTP 授权未完成（mfa_verify_failed_403）";
 
-  await recordQuotaCheck({ email, error }, { statsStore: store });
+  await recordQuotaCheck({ email, error, errorCode: "mfa_verify_failed" }, { statsStore: store });
   assert.equal(accountDeadReason(email, store.state), "", "一次失败还不能判死");
-  assert.equal(store.state.accounts[tag].authFails, 1);
+  assert.equal(store.state.accounts[tag].quotaErrorStreak, 1);
 
-  await recordQuotaCheck({ email, error }, { statsStore: store });
-  assert.equal(accountDeadReason(email, store.state), "auth");
+  await recordQuotaCheck({ email, error, errorCode: "mfa_verify_failed" }, { statsStore: store });
+  assert.equal(accountDeadReason(email, store.state), "", "两次还不够，必须三次");
+  assert.equal(store.state.accounts[tag].quotaErrorStreak, 2);
+
+  await recordQuotaCheck({ email, error, errorCode: "mfa_verify_failed" }, { statsStore: store });
+  assert.equal(accountDeadReason(email, store.state), "quota");
   assert.equal(store.state.accounts[tag].quotaError, error);
 
   // 检测通过就复活，并把连续失败清零。
   await recordQuotaCheck({ email, quota: 3, hasImageLimit: true }, { statsStore: store });
   assert.equal(accountDeadReason(email, store.state), "");
-  assert.equal(store.state.accounts[tag].authFails, 0);
-  assert.equal(store.state.accounts[tag].deadAt, null);
+  assert.equal(store.state.accounts[tag].quotaErrorStreak, 0);
+  assert.equal(store.state.accounts[tag].quotaDeadAt, null);
 });
 
 test("network errors during a quota check never count as auth failures", async () => {
@@ -727,7 +732,7 @@ test("dead accounts are grouped by reason so the GUI can offer per-group actions
   });
   const snap = summarizePoolStats([authDead, neverDead], stats);
   assert.equal(snap.quotaStats.dead, 2);
-  assert.deepEqual(snap.deadBreakdown, { auth: 1, never: 1, stale: 0, marked: 0 });
+  assert.deepEqual(snap.deadBreakdown, { auth: 1, never: 1, stale: 0, marked: 0, quota: 0 });
 });
 
 // 「什么时候限流、什么时候恢复、限了多久、一共几次」—— 界面要能直接说清楚。

@@ -52,7 +52,7 @@ test("tab panels are siblings, never nested (balanced <section> tags)", async ()
     const body = html.slice(match.index + match[0].length, html.indexOf("</section>", match.index));
     assert(!body.includes("<section"), `${match[1]} 里嵌了另一个 section`);
   }
-  for (const panel of ["overviewPanel", "livePanel", "imagesPanel", "logsPanel", "settingsPanel", "importPanel"]) {
+  for (const panel of ["overviewPanel", "runLogsPanel", "imagesPanel", "settingsPanel", "importPanel"]) {
     assert(html.includes(`id="${panel}"`), `缺少面板 ${panel}`);
   }
 });
@@ -515,7 +515,9 @@ test("GUI 账号池有搜索 / 分组 / 排序 / 常驻批量栏，Token 徽章�
   try {
     for (const id of [
       "poolSearch", "poolGroupSelect", "poolSortSelect", "poolFilterInfo",
-      "poolBatchBar", "poolBatchCheck", "poolBatchRemove", "poolBatchClear", "poolPickAll",
+      "poolBatchBar", "poolBatchAuth", "poolBatchCheck", "poolBatchRemove", "poolBatchClear", "poolPickAll",
+      "compositionBar", "recoverableLine", "deadGroups",
+      "policySweepAuthMode", "policySweepAutoScale", "sweepRunNow", "sweepCoverage",
     ]) {
       assert(h.html.includes(`id="${id}"`), "missing pool control: " + id);
     }
@@ -965,10 +967,10 @@ test("the live dashboard exposes capacity, forecast and the request ring without
     statsStore: store,
   });
   try {
-    // 静态：tab 在页面里，且整页没有任何外链 / CDN（沙箱 iframe 里会被 CSP 拦）。
-    assert(h.html.includes('data-tab="live"'), "运行 tab 必须在导航里");
-    assert(h.html.includes('id="livePanel"'));
-    assert(h.html.includes('id="liveRows"'));
+    // 静态：运行日志 tab 在页面里，且整页没有任何外链 / CDN（沙箱 iframe 里会被 CSP 拦）。
+    assert(h.html.includes('data-tab="runLogs"'), "运行日志 tab 必须在导航里");
+    assert(h.html.includes('id="runLogsPanel"'));
+    assert(h.html.includes('id="logsRows"'));
     // placeholder 里出现 http:// 是示例文本，真正要防的是 src/href 指向外部资源。
     assert.doesNotMatch(h.html, /(?:src|href)="https?:\/\//, "沙箱页不能引用任何外部资源");
     assert.doesNotMatch(h.html, /(?:src|href)="\/\//, "不能用协议相对地址绕开检查");
@@ -1352,5 +1354,87 @@ test("浏览器登录：没有进行中的授权时拒绝回调，取消后状�
     assert.equal(idle.json.active, false);
   } finally {
     await h.close();
+  }
+});
+
+test("manual sweep endpoint runs the shared sweep once and exposes coverage", async () => {
+  const home = await mkdtemp(join(tmpdir(), "gptfree-sweep-"));
+  const prevHome = process.env.MAGPIE_GPTFREE_HOME;
+  process.env.MAGPIE_GPTFREE_HOME = home;
+  const store = createInMemoryStatsStore();
+  const email = "manual-sweep@example.com";
+  const past = new Date(Date.now() - 3600_000).toISOString();
+  await recordQuotaCheck({ email, quota: 0, restoreAt: past }, { statsStore: store });
+  let calls = 0;
+  const h = await harness({
+    poolRead: async () => [{ email, password: "p", totp: seed, accessToken: future() }],
+    statsStore: store,
+    sweepOnce: async (opts) => {
+      calls += 1;
+      assert.equal(opts.force, true, "手动巡检要绕过 probe gap");
+      return {
+        picked: 1, checked: 1, recovered: 1, reauthed: 0, authFailed: 0,
+        failed: 0, dead: 0, systemic: false, limit: 2, ms: 3,
+      };
+    },
+  });
+  try {
+    assert.equal((await h.api("sweep/run", {}, { bearer: "0".repeat(64) })).status, 403);
+    const res = await h.api("sweep/run", {});
+    assert.equal(res.status, 200);
+    assert.equal(res.json.checked, 1);
+    assert.equal(calls, 1);
+
+    const policy = await h.api("policy");
+    assert.equal(policy.status, 200);
+    assert.ok(policy.json.sweepStatus, "设置页要能读到最近一次巡检");
+    assert.equal(policy.json.sweepStatus.coverage.eligible, 1);
+    assert.equal(policy.json.sweepStatus.coverage.perRound, 2);
+  } finally {
+    await h.close();
+    if (prevHome === undefined) delete process.env.MAGPIE_GPTFREE_HOME;
+    else process.env.MAGPIE_GPTFREE_HOME = prevHome;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("manual sweep endpoint runs the shared sweep once and exposes coverage", async () => {
+  const home = await mkdtemp(join(tmpdir(), "gptfree-sweep-"));
+  const prevHome = process.env.MAGPIE_GPTFREE_HOME;
+  process.env.MAGPIE_GPTFREE_HOME = home;
+  const store = createInMemoryStatsStore();
+  const email = "manual-sweep@example.com";
+  const past = new Date(Date.now() - 3600_000).toISOString();
+  await recordQuotaCheck({ email, quota: 0, restoreAt: past }, { statsStore: store });
+  let calls = 0;
+  const h = await harness({
+    poolRead: async () => [{ email, password: "p", totp: seed, accessToken: future() }],
+    statsStore: store,
+    sweepOnce: async (opts) => {
+      calls += 1;
+      assert.equal(opts.force, true, "手动巡检要绕过 probe gap");
+      return {
+        picked: 1, checked: 1, recovered: 1, reauthed: 0, authFailed: 0,
+        failed: 0, dead: 0, systemic: false, limit: 2, ms: 3,
+      };
+    },
+  });
+  try {
+    assert.equal((await h.api("sweep/run", {}, { bearer: "0".repeat(64) })).status, 403);
+    const res = await h.api("sweep/run", {});
+    assert.equal(res.status, 200);
+    assert.equal(res.json.checked, 1);
+    assert.equal(calls, 1);
+
+    const policy = await h.api("policy");
+    assert.equal(policy.status, 200);
+    assert.ok(policy.json.sweepStatus, "设置页要能读到最近一次巡检");
+    assert.equal(policy.json.sweepStatus.coverage.eligible, 1);
+    assert.equal(policy.json.sweepStatus.coverage.perRound, 2);
+  } finally {
+    await h.close();
+    if (prevHome === undefined) delete process.env.MAGPIE_GPTFREE_HOME;
+    else process.env.MAGPIE_GPTFREE_HOME = prevHome;
+    await rm(home, { recursive: true, force: true });
   }
 });

@@ -625,14 +625,18 @@
       const why = account.deadReason === "auth" ? "重新登录连续失败（多半是 MFA 被拦）"
         : account.deadReason === "never" ? `导进来一次都没成功过，已经失败 ${account.failCalls || 0} 次`
         : account.deadReason === "stale" ? "连续 3 天没有成功过一次"
-        : "已被标记为失效";
-      const revive = account.deadReason === "auth"
-        ? " · 人工「检测额度」通过即可复活"
-        : " · 重新导入凭据可复活";
+        : account.deadReason === "quota"
+          ? `额度接口连续 ${account.quotaErrorStreak || 3} 次同一错误，重新登录也没恢复`
+          : "已被标记为失效";
+      const revive = account.deadReason === "quota"
+        ? " · 点「刷新」可再试一次；巡检每 24 小时也会慢速重试"
+        : account.deadReason === "auth"
+          ? " · 人工「检测额度」通过即可复活"
+          : " · 重新导入凭据可复活";
       return {
         cls: "bad",
-        pillText: "已失效",
-        statusLabel: "已失效",
+        pillText: account.deadReason === "quota" ? "额度连续失败" : "已失效",
+        statusLabel: account.deadReason === "quota" ? "额度连续失败" : "已失效",
         quotaCell: "失效",
         title: why + revive,
       };
@@ -828,6 +832,8 @@
     renderMeta(accounts);
     renderEmptyState(accounts);
     renderCards();
+    renderComposition();
+    renderRecoverable();
     renderHint();
     renderHistory(snapshot);
     renderFailBreakdown(snapshot);
@@ -839,18 +845,18 @@
     // 所以这里顺手渲染，切过去就是对的，不用再等一次请求。
     adoptSettings();
     renderSettings();
-    // 运行页的账号列依赖 slotLabelMap()，快照到了要补画一次（见 renderLiveLabels）。
-    if (activeTab === "live") renderLiveLabels();
+    // 运行日志页的账号列依赖 slotLabelMap()，快照到了要补画一次（见 renderLiveLabels）。
+    if (activeTab === "runLogs") renderLiveLabels();
   }
 
   // 一个账号都没有时，六个统计数字全是 0，看起来像页面坏了。这里给一条明确的路：
-  // 收起账号表 / 筛选 / 批量栏 / 失效分类，把「+ 导入账号」放大摆在中间。
+  // 收起账号表 / 筛选 / 批量栏 / 构成条 / 失效分类，把「+ 导入账号」放大摆在中间。
   function renderEmptyState(accounts) {
     const empty = accounts.length === 0;
     $("poolEmpty")?.classList.toggle("hidden", !empty);
     for (const id of [
-      "poolFilterBar", "poolBatchBar", "poolList", "tableHint",
-      "poolDeadHead", "deadGroups", "poolListHead",
+      "poolFilterBar", "poolBatchBar", "poolList", "tableHint", "poolBatchHint",
+      "compositionBar", "recoverableLine", "deadGroups", "poolListHead",
     ]) {
       $(id)?.classList.toggle("hidden", empty);
     }
@@ -933,20 +939,17 @@
     $("policyInflight").value = String(
       policy.perAccountImageInflight === undefined ? 1 : policy.perAccountImageInflight,
     );
-    // 轮转策略 / 巡检：缺字段时按默认值显示，别让旧版设置文件把面板显示成空的。
+    // 轮转策略：缺字段时按默认值显示，别让旧版设置文件把面板显示成空的。
     const rotation = policy.rotation || {};
     $("policyStrategy").value = rotation.strategy || "quotaFirst";
     $("policyRespectPreferred").checked = rotation.respectPreferredSlot !== false;
-    const sweep = policy.sweep || {};
-    $("policySweepEnabled").checked = sweep.enabled !== false;
-    $("policySweepInterval").value = String(sweep.intervalMinutes ?? 10);
-    $("policySweepLimit").value = String(sweep.limit ?? 2);
+    renderSweep();
 
     host.replaceChildren();
     const observed = Array.isArray(policyState.observedFeatures) ? policyState.observedFeatures : [];
     const chosen = new Set(policy.textQuotaFeatures || []);
     if (!observed.length) {
-      host.append(el("span", "empty", "还没观测到上游 feature —— 先去总览页点一次「全部检测额度」"));
+      host.append(el("span", "empty", "还没观测到上游 feature —— 先去总览页点一次「全部刷新」"));
     } else {
       for (const name of observed) {
         const label = el("label");
@@ -967,11 +970,114 @@
 
     // 环境变量压着的时候整块置灰：改了不生效比不让改更糟。
     const locked = policyState.source === "env";
-    for (const id of ["policyTierAuto", "policyEwma", "policyLatency", "policyHang", "policyInflight", "policySave"]) {
+    for (const id of [
+      "policyTierAuto", "policyEwma", "policyLatency", "policyHang", "policyInflight", "policySave",
+      "policySweepEnabled", "policySweepInterval", "policySweepLimit", "policySweepAuthLimit",
+      "policySweepAuthMode", "policySweepAutoScale", "policySweepMaxLimit",
+      "policySweepDeadRetryHours", "sweepSave", "sweepApplyRecommend",
+    ]) {
       const node = $(id);
       if (node) node.disabled = locked;
     }
     if (locked) $("policyStatus").textContent = "策略被环境变量锁定，面板上改不了";
+  }
+
+  function renderSweep() {
+    const sweep = policyState?.policy?.sweep || {};
+    $("policySweepEnabled").checked = sweep.enabled !== false;
+    $("policySweepInterval").value = String(sweep.intervalMinutes ?? 10);
+    $("policySweepLimit").value = String(sweep.limit ?? 2);
+    $("policySweepAuthLimit").value = String(sweep.authLimit ?? 2);
+    $("policySweepAuthMode").value = sweep.authMode || "refresh";
+    $("policySweepAutoScale").checked = sweep.autoScale !== false;
+    $("policySweepMaxLimit").value = String(sweep.maxLimit ?? 12);
+    $("policySweepDeadRetryHours").value = String(sweep.deadRetryHours ?? 24);
+    renderSweepCoverage();
+    renderSweepStatus();
+  }
+
+  function renderSweepCoverage() {
+    const host = $("sweepCoverage");
+    if (!host) return;
+    const cov = policyState?.sweepStatus?.coverage;
+    if (!cov) {
+      host.textContent = "";
+      host.classList.remove("warn-text");
+      return;
+    }
+    if (!cov.eligible && !cov.authEligible) {
+      host.textContent = "当前没有待检账号；额度快照都还新鲜。";
+      host.classList.remove("warn-text");
+      return;
+    }
+    const eta = cov.etaHours === null
+      ? "—"
+      : cov.etaHours < 1 ? "不到 1 小时" : `约 ${cov.etaHours} 小时`;
+    host.textContent =
+      `待检 ${cov.eligible} 个 · 每轮 ${cov.perRound} 个 · ${eta}轮完` +
+      (cov.authEligible ? ` · 待续期 ${cov.authEligible} 个` : "") +
+      ` · 推荐上限 ${cov.recommendedLimit}`;
+    const tooSlow = cov.etaHours !== null && cov.staleAfterMinutes > 0 &&
+      cov.etaHours > (cov.staleAfterMinutes / 60) * 1.5;
+    host.classList.toggle("warn-text", tooSlow);
+    host.title = `快照过期阈值 ${cov.staleAfterMinutes} 分钟；巡检间隔 ${cov.intervalMinutes} 分钟。` +
+      (tooSlow ? "\n当前容量追不上过期速度：调大「上限」或缩短间隔，或点「应用推荐值」。" : "");
+  }
+
+  function renderSweepStatus() {
+    const host = $("sweepStatus");
+    if (!host) return;
+    const status = policyState?.sweepStatus;
+    const last = status?.last;
+    if (!last) {
+      host.textContent = status?.running ? "巡检进行中…" : "本次进程内尚未巡检";
+      return;
+    }
+    if (last.error) {
+      host.textContent = "最近一次失败：" + last.error;
+      return;
+    }
+    const bits = [
+      `最近一次 ${formatShortTime(last.at)}`,
+      `查 ${last.checked ?? 0}`,
+      `恢复 ${last.recovered ?? 0}`,
+    ];
+    if (last.reauthed) bits.push(`续期 ${last.reauthed}`);
+    if (last.dead) bits.push(`判失效 ${last.dead}`);
+    if (last.systemic) bits.push("上游系统性错误 · 本轮未计判死");
+    host.textContent = bits.join(" · ");
+  }
+
+  async function runSweepNow() {
+    await withOp("sweepRunNow", "巡检中…", async () => {
+      try {
+        const result = await api("sweep/run", { proxy: proxyValue() });
+        await refreshData({ quiet: true });
+        await loadPolicy();
+        if (!result.picked) {
+          notice("没有需要巡检的账号");
+          return;
+        }
+        const bits = [`查 ${result.checked} 个`, `恢复 ${result.recovered}`];
+        if (result.reauthed) bits.push(`续期 ${result.reauthed}`);
+        if (result.dead) bits.push(`判失效 ${result.dead}`);
+        notice(`巡检完成：${bits.join(" · ")}` +
+          (result.systemic ? "（上游疑似系统性错误，本轮未计判死）" : ""));
+      } catch (error) {
+        notice(error.message, true);
+      }
+    });
+  }
+
+  function applySweepRecommend() {
+    const cov = policyState?.sweepStatus?.coverage;
+    if (!cov) return;
+    $("policySweepAutoScale").checked = true;
+    $("policySweepMaxLimit").value = String(Math.max(
+      Number($("policySweepLimit").value) || 2,
+      cov.recommendedLimit || 2,
+    ));
+    notice("已填入推荐上限，点「保存巡检设置」后生效");
   }
 
   function renderPolicyHint() {
@@ -1007,13 +1113,27 @@
     };
     const sweepInterval = Number($("policySweepInterval").value);
     const sweepLimit = Number($("policySweepLimit").value);
+    const sweepAuthLimit = Number($("policySweepAuthLimit").value);
+    const sweepMaxLimit = Number($("policySweepMaxLimit").value);
+    const sweepDeadRetry = Number($("policySweepDeadRetryHours").value);
     body.sweep = {
       enabled: $("policySweepEnabled").checked,
+      authMode: $("policySweepAuthMode").value,
+      autoScale: $("policySweepAutoScale").checked,
       ...(Number.isFinite(sweepInterval)
         ? { intervalMinutes: Math.max(1, Math.min(1440, Math.round(sweepInterval))) }
         : {}),
       ...(Number.isFinite(sweepLimit)
         ? { limit: Math.max(1, Math.min(50, Math.round(sweepLimit))) }
+        : {}),
+      ...(Number.isFinite(sweepAuthLimit)
+        ? { authLimit: Math.max(0, Math.min(10, Math.round(sweepAuthLimit))) }
+        : {}),
+      ...(Number.isFinite(sweepMaxLimit)
+        ? { maxLimit: Math.max(1, Math.min(30, Math.round(sweepMaxLimit))) }
+        : {}),
+      ...(Number.isFinite(sweepDeadRetry)
+        ? { deadRetryHours: Math.max(0, Math.min(720, Math.round(sweepDeadRetry))) }
         : {}),
     };
     try {
@@ -1022,6 +1142,8 @@
       renderPolicy();
       $("policyStatus").textContent = "已保存，下一次请求生效";
       await refreshData({ quiet: true });
+      // 覆盖率随策略变化（每轮数量 / 上限），保存后重新读一次。
+      await loadPolicy();
     } catch (error) {
       $("policyStatus").textContent = error.message || "保存失败";
     }
@@ -1087,6 +1209,79 @@
       : erroredAccounts > 0
         ? `其中 ${erroredAccounts} 个账号额度查询失败`
         : "从上游状态接口读取";
+  }
+
+  /**
+   * 账号构成分段条：把「可用 / 限流 / 待检测 / 待处理 / 失效」放进同一条横条，
+   * 比六个孤立数字更容易看出池子的健康结构。
+   */
+  function renderComposition() {
+    const host = $("compositionBar");
+    if (!host) return;
+    host.replaceChildren();
+    const qs = snapshot?.quotaStats || {};
+    const total = Number(qs.total ?? accountsOf().length ?? 0);
+    if (!total) {
+      host.classList.add("hidden");
+      return;
+    }
+    host.classList.remove("hidden");
+    const pending = Number(qs.needsRenew ?? 0) + Number(qs.errored ?? 0);
+    const segments = [
+      { key: "available", label: "可用", n: Number(qs.active ?? 0) },
+      { key: "limited", label: "限流", n: Number(qs.limited ?? 0) },
+      { key: "unchecked", label: "待检测", n: Number(qs.unchecked ?? 0) },
+      { key: "renew", label: "待处理", n: pending },
+      { key: "dead", label: "失效", n: Number(qs.dead ?? 0) },
+    ].filter((item) => item.n > 0);
+
+    const bar = el("div", "composition-bar");
+    for (const item of segments) {
+      const seg = el("div", "composition-seg " + item.key);
+      seg.style.flexGrow = String(item.n);
+      seg.title = `${item.label} ${item.n} 个 · ${Math.round((item.n / total) * 100)}%`;
+      bar.append(seg);
+    }
+    const legend = el("div", "composition-legend");
+    for (const item of segments) {
+      const wrap = el("span", "composition-item");
+      wrap.title = `${item.label} ${item.n} 个`;
+      wrap.append(
+        el("i", "composition-dot " + item.key),
+        el("span", "", item.label),
+        el("b", "", String(item.n)),
+      );
+      legend.append(wrap);
+    }
+    host.append(bar, legend);
+  }
+
+  /**
+   * 可恢复资源：把「还能救回来多少号」直接摆出来。
+   * 这是号池复用率最直观的一个数字，也是巡检/慢速复活在做的事。
+   */
+  function renderRecoverable() {
+    const host = $("recoverableLine");
+    if (!host) return;
+    const qs = snapshot?.quotaStats || {};
+    const limited = Number(qs.limited ?? 0);
+    const renew = Number(qs.needsRenew ?? 0);
+    const deadQuota = Number(snapshot?.deadBreakdown?.quota ?? 0);
+    const total = limited + renew + deadQuota;
+    if (!accountsOf().length) {
+      host.textContent = "";
+      return;
+    }
+    if (!total) {
+      host.textContent = "可恢复资源：当前没有待恢复的账号";
+      host.title = "额度待重置 / 授权待续期 / 判死待复活 都为 0";
+      return;
+    }
+    host.textContent =
+      `可恢复资源 ${total} 个：额度待重置 ${limited} · 授权待续期 ${renew} · 判死待复活 ${deadQuota}`;
+    host.title = "额度待重置：等上游额度重置后会被巡检捞回；" +
+      "授权待续期：本地 Token 过期，有 refresh_token 的会被巡检自动续期；" +
+      "判死待复活：额度连续失败，24 小时后巡检慢速重试。";
   }
 
   function renderHint() {
@@ -1189,29 +1384,36 @@
       return;
     }
     const { view, buckets } = historyBuckets(days, historyPeriod);
-    const max = Math.max(1, ...buckets.map((d) => Math.max(okOf(d), badOf(d))));
+    // 单柱堆叠：柱高按「成功 + 失败」总量算，柱内两段按各自占比分配。
+    // 这样一眼能看出这段时间的总流量，也能看出失败占了多少。
+    const max = Math.max(1, ...buckets.map((d) => okOf(d) + badOf(d)));
     for (const bucket of buckets) {
       const wrap = el("div", "history-day");
       const bars = el("div", "history-bars");
       const okCount = okOf(bucket);
       const badCount = badOf(bucket);
-      // 一组柱共用一行数字：绿色成功数 / 红色失败数。为 0 的不写，
-      // 免得一排 0 把柱子本身淹掉。
-      if (okCount > 0 || badCount > 0) {
+      const total = okCount + badCount;
+      if (total > 0) {
         const values = el("div", "history-total");
-        if (okCount > 0) values.append(el("b", "ok", formatCount(okCount)));
-        if (okCount > 0 && badCount > 0) values.append(el("i", "", "/"));
-        if (badCount > 0) values.append(el("b", "fail", formatCount(badCount)));
-        values.title = `${bucketTitle(bucket.key, historyPeriod)} 成功 ${okCount} · 失败 ${badCount}`;
+        values.append(el("b", "", formatCount(total)));
+        values.title = `${bucketTitle(bucket.key, historyPeriod)} 共 ${total} 次 · 成功 ${okCount} · 失败 ${badCount}`;
         bars.append(values);
       }
-      const ok = el("div", "history-bar ok");
-      ok.style.height = Math.round((okCount / max) * 100) + "%";
-      ok.title = `${bucketTitle(bucket.key, historyPeriod)} 成功 ${okCount} 次（生图 ${bucket.success} · 文本 ${bucket.textSuccess}）`;
-      const bad = el("div", "history-bar fail");
-      bad.style.height = Math.round((badCount / max) * 100) + "%";
-      bad.title = `${bucketTitle(bucket.key, historyPeriod)} 失败 ${badCount} 次（生图 ${bucket.fail} · 文本 ${bucket.textFail}）`;
-      bars.append(ok, bad);
+      const stack = el("div", "history-stack" + (total > 0 ? "" : " is-empty"));
+      stack.style.height = total > 0 ? Math.max(2, Math.round((total / max) * 100)) + "%" : "2px";
+      if (okCount > 0) {
+        const seg = el("div", "history-seg ok");
+        seg.style.flexGrow = String(okCount);
+        seg.title = `${bucketTitle(bucket.key, historyPeriod)} 成功 ${okCount} 次（生图 ${bucket.success} · 文本 ${bucket.textSuccess}）`;
+        stack.append(seg);
+      }
+      if (badCount > 0) {
+        const seg = el("div", "history-seg fail");
+        seg.style.flexGrow = String(badCount);
+        seg.title = `${bucketTitle(bucket.key, historyPeriod)} 失败 ${badCount} 次（生图 ${bucket.fail} · 文本 ${bucket.textFail}）`;
+        stack.append(seg);
+      }
+      bars.append(stack);
       wrap.append(bars, el("span", "", bucketLabel(bucket.key, historyPeriod)));
       host.append(wrap);
     }
@@ -1229,41 +1431,89 @@
     host.setAttribute("aria-label", `调用趋势（${view.label}）：近 ${view.window} ${view.unit}`);
   }
 
+  // 失败原因是环形图：SVG 用 createElementNS 画，和整页「只用 textContent 拼 DOM」的约定一致。
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function svgEl(tag, attrs = {}) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+    return node;
+  }
+
   function renderFailBreakdown(data) {
     const host = $("failBreakdown");
     const totalLabel = $("insightFailTotal");
     host.replaceChildren();
-    const entries = Object.entries(data?.failBreakdown || {})
-      .filter(([, n]) => Number(n) > 0)
-      .sort((a, b) => Number(b[1]) - Number(a[1]))
-      .slice(0, 5);
-    const sum = entries.reduce((acc, [, n]) => acc + Number(n), 0);
+    const all = Object.entries(data?.failBreakdown || {})
+      .map(([code, n]) => [code, Number(n)])
+      .filter(([, n]) => n > 0)
+      .sort((a, b) => b[1] - a[1]);
+    const sum = all.reduce((acc, [, n]) => acc + n, 0);
     totalLabel.textContent = sum ? `近 7 天 ${sum} 次` : "";
-    if (!entries.length) {
+    if (!all.length) {
       host.append(el("div", "insight-empty", "近 7 天没有失败记录"));
       return;
     }
-    const top = Number(entries[0][1]) || 1;
-    for (const [code, n] of entries) {
-      const row = el("div", "fail-row");
-      const label = el("div", "fail-label", errorLabel(code));
-      label.title = errorHint(code) ? `${code} — ${errorHint(code)}` : code;
-      const num = el("div", "quota-num", String(n));
-      const track = el("div", "fail-track");
-      const fill = el("div", "fail-fill");
-      fill.style.width = Math.max(4, Math.round((Number(n) / top) * 100)) + "%";
-      track.append(fill);
-      row.append(label, num, track);
-      host.append(row);
-    }
+    // 前 5 类单独成扇区，其余合并成「其他」—— 扇区太多会变成一圈碎色块。
+    const top = all.slice(0, 5);
+    const rest = all.slice(5);
+    const entries = rest.length
+      ? [...top, ["__other__", rest.reduce((acc, [, n]) => acc + n, 0)]]
+      : top;
+    const shown = entries.reduce((acc, [, n]) => acc + n, 0);
+
+    const wrap = el("div", "donut-wrap");
+    const svg = svgEl("svg", {
+      viewBox: "0 0 168 168",
+      class: "donut-svg",
+      role: "img",
+      "aria-label": `近 7 天失败 ${sum} 次：` + entries.map(([code, n]) =>
+        `${code === "__other__" ? "其他" : errorLabel(code)} ${Math.round((n / sum) * 100)}%`).join("、"),
+    });
+    const r = 60;
+    const circumference = 2 * Math.PI * r;
+    let offset = 0;
+    entries.forEach(([code, n], index) => {
+      const length = (n / sum) * circumference;
+      const seg = svgEl("circle", {
+        cx: 84, cy: 84, r,
+        fill: "none",
+        "stroke-width": 20,
+        "stroke-linecap": "butt",
+        "stroke-dasharray": `${length} ${circumference - length}`,
+        "stroke-dashoffset": -offset,
+        transform: "rotate(-90 84 84)",
+        class: `donut-seg c${index}`,
+      });
+      seg.append(svgEl("title", {}));
+      seg.lastChild.textContent = `${code === "__other__" ? "其他失败" : errorLabel(code)}：${n} 次（${Math.round((n / sum) * 100)}%）` +
+        (code !== "__other__" && errorHint(code) ? `\n${errorHint(code)}` : "");
+      svg.append(seg);
+      offset += length;
+    });
+    const center = el("div", "donut-center");
+    center.append(el("strong", "", String(sum)), el("span", "", "次失败"));
+    wrap.append(svg, center);
+
+    const legend = el("div", "donut-legend");
+    entries.forEach(([code, n], index) => {
+      const row = el("div", "donut-item");
+      const dot = el("i", `donut-dot c${index}`);
+      const label = el("span", "donut-label", code === "__other__" ? "其他" : errorLabel(code));
+      if (code !== "__other__") label.title = errorHint(code) ? `${code} — ${errorHint(code)}` : code;
+      const pct = Math.round((n / shown) * 100);
+      row.append(dot, label, el("b", "donut-num", String(n)), el("span", "donut-pct", `${pct}%`));
+      legend.append(row);
+    });
+    host.append(wrap, legend);
   }
 
   // ---------- 失效账号分类 ----------
   const DEAD_GROUP_INFO = {
-    auth: { title: "登录失效", note: "重新登录连续失败，多半是 MFA 被拦。点「检测额度」通过即可复活。" },
+    auth: { title: "登录失效", note: "重新登录连续失败，多半是 MFA 被拦。点「刷新」或「检测额度」通过即可复活。" },
     never: { title: "从未成功", note: "导入后一次都没出过图，多半凭据或账号本身有问题，建议重新导入或删除。" },
     stale: { title: "三天未成功", note: "连续 72 小时没有一次成功，等它自己恢复或人工复检。" },
     marked: { title: "已标记失效", note: "被显式标记为失效。" },
+    quota: { title: "额度连续失败", note: "同一个额度错误连续 3 次，重新登录也没恢复。点「刷新」可再试；巡检每 24 小时慢速重试一次。" },
   };
 
   function renderDeadGroups() {
@@ -1275,17 +1525,15 @@
       .map(([key, info]) => ({ key, ...info, count: Number(breakdown[key] || 0) }))
       .filter((g) => g.count > 0);
     if (!groups.length) {
-      host.append(el("div", "insight-empty", "当前没有失效账号。"));
+      host.append(el("span", "dead-empty", "当前没有失效账号"));
       return;
     }
     for (const group of groups) {
-      const btn = el("button", "dead-group");
+      const btn = el("button", "dead-chip");
       btn.type = "button";
       btn.setAttribute("aria-pressed", deadFilter === group.key ? "true" : "false");
-      btn.title = deadFilter === group.key ? "再点一次取消选择" : "选中这一类的全部账号";
-      btn.append(el("b", "", String(group.count)));
-      btn.append(el("strong", "", group.title));
-      btn.append(el("small", "", group.note));
+      btn.title = `${group.note}\n${deadFilter === group.key ? "再点一次取消选择" : "点一下选中这一类的全部账号"}`;
+      btn.append(el("b", "", String(group.count)), el("span", "", group.title));
       btn.addEventListener("click", () => {
         deadFilter = deadFilter === group.key ? "" : group.key;
         selectedIds.clear();
@@ -1399,6 +1647,13 @@
         upstreamNote(account);
       statusStack.append(err);
     }
+    // 额度三振：还没判死时把「连续 N/3 次」摆出来，别让用户等到突然变「已失效」。
+    if (Number(account.quotaErrorStreak || 0) > 0 && account.deadReason !== "quota") {
+      const streak = el("span", "cell-sub", `额度查询连续失败 ${account.quotaErrorStreak}/3 次`);
+      streak.title = (account.quotaErrorCode ? `错误码：${account.quotaErrorCode}\n` : "") +
+        "同一个错误连续 3 次会判「额度连续失败」；中间成功一次就清零。";
+      statusStack.append(streak);
+    }
     statusTd.append(statusStack);
     tr.append(statusTd);
 
@@ -1443,24 +1698,27 @@
     const actTd = el("td");
     const actions = el("div", "row-actions");
 
-    const checkBtn = el("button", "btn quiet row-act", "检测额度");
+    // 刷新 = 智能刷新：本地 Token 还有效就只查额度（探测内建 401 重登），
+    // 本地已过期/未知才走完整验证/续期。这样健康号不会为每次刷新多打一次 /codex/models。
+    const refreshBtn = el("button", "btn quiet row-act", "刷新");
+    refreshBtn.type = "button";
+    refreshBtn.title = account.tokenState === "unexpired_unverified"
+      ? "Token 本地仍有效：只查一次生图额度；若上游 401，探测会自动重登一次"
+      : "Token 已过期/未知：验证并续期授权（密码 + 2FA），再查一次生图额度";
+    refreshBtn.disabled = poolBusy;
+    refreshBtn.addEventListener("click", () =>
+      withOp(refreshBtn, "刷新中…", () => refreshAccounts(
+        account.tokenState === "unexpired_unverified"
+          ? { id: account.id, quotaOnly: true }
+          : { id: account.id },
+      )));
+
+    const checkBtn = el("button", "btn quiet row-act", "仅查额度");
     checkBtn.type = "button";
-    checkBtn.title = "只查这个号在 chatgpt.com 的生图剩余额度";
+    checkBtn.title = "只查 chatgpt.com 生图额度，不预验证 Token；探测中被 401 打回时仍会自动重登一次";
     checkBtn.disabled = poolBusy;
     checkBtn.addEventListener("click", () =>
-      withOp(checkBtn, "检测中…", () => refreshAccounts({
-        id: account.id,
-        quotaOnly: true,
-        force: account.tokenState !== "unexpired_unverified",
-      })));
-
-    const renewBtn = el("button", "btn quiet row-act", "刷新授权");
-    renewBtn.type = "button";
-    renewBtn.title = "验证 Token，过期就自动重新登录，并顺带查一次额度";
-    renewBtn.disabled = poolBusy;
-    renewBtn.addEventListener("click", () =>
-      withOp(renewBtn, "刷新中…", () =>
-        refreshAccounts({ id: account.id, force: account.tokenState !== "unexpired_unverified" })));
+      withOp(checkBtn, "查询中…", () => refreshAccounts({ id: account.id, quotaOnly: true })));
 
     const removeBtn = el("button", "btn quiet danger-text row-act", "移除");
     removeBtn.type = "button";
@@ -1489,7 +1747,7 @@
       });
     });
 
-    actions.append(checkBtn, renewBtn, removeBtn);
+    actions.append(refreshBtn, checkBtn, removeBtn);
     actTd.append(actions);
     tr.append(actTd);
     return tr;
@@ -1635,8 +1893,9 @@
       return;
     }
     const buttons = {
+      poolBatchAuth: ["刷新（授权+额度）", "刷新中…", "auth"],
       poolBatchRemove: ["批量删除", "删除中…", "remove"],
-      poolBatchCheck: ["批量检测额度", "检测中…", "check"],
+      poolBatchCheck: ["仅查额度", "查询中…", "check"],
     };
     for (const [id, [idle, running, kind]] of Object.entries(buttons)) {
       const btn = $(id);
@@ -1661,7 +1920,7 @@
       box.indeterminate = picked > 0 && !box.checked;
       box.disabled = poolBusy || !ids.length;
     }
-    for (const id of ["poolBatchCheck", "poolBatchRemove", "poolBatchClear"]) {
+    for (const id of ["poolBatchAuth", "poolBatchCheck", "poolBatchRemove", "poolBatchClear"]) {
       const button = $(id);
       if (button) button.disabled = poolBusy || n === 0;
     }
@@ -1686,6 +1945,7 @@
     $("refreshAllPool").disabled = poolBusy || !hasRows;
     if ($("syncProviders")) $("syncProviders").disabled = poolBusy;
     if ($("refreshStatsQuota")) $("refreshStatsQuota").disabled = poolBusy || !hasRows;
+    if ($("poolBatchAuth")) $("poolBatchAuth").disabled = poolBusy || !selectedIds.size;
     // 行内按钮也要跟着走：列表是在 poolBusy=true 时渲染的，
     // 只放开顶部按钮的话，这些「检测/刷新」会一直是灰的。
     for (const btn of document.querySelectorAll(".row-act")) btn.disabled = poolBusy;
@@ -1822,26 +2082,93 @@
     const total = ids.length;
     setPoolBusyState(true);
     let done = 0, ok = 0, bad = 0;
-    await withOp("poolBatchCheck", "检测中…", async (progress) => {
+    await withOp("poolBatchCheck", "查询中…", async (progress) => {
       try {
         for (const chunk of chunksOf(ids, REFRESH_CHUNK)) {
-          progress({ label: "正在检测额度…", done, total });
+          progress({ label: "正在查询额度…", done, total });
           const res = await api("accounts/refresh", { ids: chunk, quotaOnly: true, proxy: proxyValue() });
           for (const item of res.results || []) {
             if (item.quotaOk) ok++;
             else bad++;
           }
           done += chunk.length;
-          progress({ label: "正在检测额度…", done, total });
+          progress({ label: "正在查询额度…", done, total });
         }
-        notice(`已检测 ${done} 个账号，其中 ${ok} 个读到了额度${bad ? `，${bad} 个失败` : ""}`);
+        notice(`已查询 ${done} 个账号，其中 ${ok} 个读到了额度${bad ? `，${bad} 个失败` : ""}`);
       } catch (err) {
-        notice(`检测中断（已完成 ${done} / ${total}）：${err.message}`, true);
+        notice(`查询中断（已完成 ${done} / ${total}）：${err.message}`, true);
       } finally {
         setPoolBusyState(false);
         await refreshData({ quiet: true });
       }
     });
+  }
+
+  /**
+   * 批量刷新（授权 + 额度）：按账号状态分流，健康号只探额度，过期号才真正续期。
+   * 这样「刷新」的成本接近「仅查额度」，覆盖却等同「刷新授权」。
+   */
+  async function refreshSmart(selected, btnId, runningText) {
+    const ids = selected.map((a) => a.id).filter(Boolean);
+    if (!ids.length) return;
+    const needAuth = selected
+      .filter((a) => a.tokenState !== "unexpired_unverified")
+      .map((a) => a.id);
+    const healthy = selected
+      .filter((a) => a.tokenState === "unexpired_unverified")
+      .map((a) => a.id);
+    const total = ids.length;
+    let done = 0, renewed = 0, ok = 0, bad = 0;
+    await withOp(btnId, runningText, async (progress) => {
+      // 必须在 withOp 捕获 wasDisabled 之后再置忙：否则按钮会带着「禁用」状态
+      // 进入 withOp，结束时又把禁用还原回去，点一次就永久变灰。
+      setPoolBusyState(true);
+      const run = async (batch, quotaOnly, label) => {
+        for (const chunk of chunksOf(batch, REFRESH_CHUNK)) {
+          progress({ label, done, total });
+          const res = await api("accounts/refresh", {
+            ids: chunk,
+            ...(quotaOnly ? { quotaOnly: true } : {}),
+            proxy: proxyValue(),
+          });
+          for (const item of res.results || []) {
+            if (item.quotaOk) ok++;
+            else bad++;
+          }
+          renewed += Number(res.renewed || 0);
+          done += chunk.length;
+          progress({ label, done, total });
+        }
+      };
+      try {
+        if (needAuth.length) await run(needAuth, false, "正在续期授权并查额度…");
+        if (healthy.length) await run(healthy, true, "正在刷新额度…");
+        const extra = renewed ? ` · 续期 ${renewed} 个` : "";
+        notice(`已刷新 ${done} 个账号：${ok} 个读到额度${bad ? `，${bad} 个失败` : ""}${extra}`);
+      } catch (err) {
+        notice(`刷新中断（已完成 ${done} / ${total}）：${err.message}`, true);
+      } finally {
+        setPoolBusyState(false);
+        await refreshData({ quiet: true });
+      }
+    });
+  }
+
+  async function batchRefreshAuth() {
+    if (poolBusy || !selectedIds.size) return;
+    const selected = accountsOf().filter((a) => a.id && selectedIds.has(a.id));
+    if (!selected.length) return;
+    await refreshSmart(selected, "poolBatchAuth", "刷新中…");
+  }
+
+  async function refreshAllSmart() {
+    if (poolBusy) return;
+    const selected = accountsOf().filter((a) => a.id);
+    if (!selected.length) {
+      notice("号池里还没有账号，先导入再刷新", true);
+      return;
+    }
+    await refreshSmart(selected, "refreshAllPool", "刷新中…");
   }
 
   async function batchRemoveAccounts() {
@@ -2047,10 +2374,17 @@
         values.title = `${day.date} 生成 ${day.count} 张`;
         bars.append(values);
       }
-      const bar = el("div", "history-bar ok");
-      bar.style.height = Math.round((day.count / max) * 100) + "%";
-      bar.title = `${day.date} 生成 ${day.count} 张`;
-      bars.append(bar);
+      const stack = el("div", "history-stack" + (day.count > 0 ? "" : " is-empty"));
+      stack.style.height = day.count > 0
+        ? Math.max(2, Math.round((day.count / max) * 100)) + "%"
+        : "2px";
+      if (day.count > 0) {
+        const seg = el("div", "history-seg ok");
+        seg.style.flexGrow = "1";
+        seg.title = `${day.date} 生成 ${day.count} 张`;
+        stack.append(seg);
+      }
+      bars.append(stack);
       wrap.append(bars, el("span", "", day.date.slice(5)));
       host.append(wrap);
     }
@@ -2362,21 +2696,32 @@
     }
   }
 
-  // ---------- 日志页：四路数据合成一条时间轴 ----------
+  // ---------- 运行日志：四路数据合成一条时间轴 ----------
   // 为什么合并：排查时的问题是「14:34 那一刻发生了什么」，不是「生图错误里有什么」。
-  // 四份日志各有各的存储和字段，界面上先归一成 {at, source, who, ok, text}，再按时间
+  // 四份日志各有各的存储和字段，界面上先归一成 {at, type, who, ok, ms, text}，再按时间
   // 倒序排；原始条目塞进 title，需要细节时悬停就能看全。
-  const LOG_SOURCE_TEXT = { pool: "池事件", request: "请求", image: "生图错误", cleanup: "清理" };
-  const LOG_SOURCE_CLASS = { pool: "neutral", request: "neutral", image: "bad", cleanup: "warn" };
+  const LOG_SOURCE_TEXT = {
+    image: "图片请求", text: "文本请求", pool: "池事件", cleanup: "清理", imageError: "生图错误",
+    // 只用于「某一路读取失败」的提示，不是筛选类型。
+    requests: "请求",
+  };
+  const LOG_SOURCE_CLASS = {
+    image: "neutral", text: "neutral", pool: "neutral", cleanup: "warn", imageError: "bad",
+  };
   const LOG_POOL_TEXT = {
     "sweep.run": "巡检完成",
     "sweep.error": "巡检失败",
+    "sweep.guard": "巡检熔断",
     "policy.change": "策略变更",
     "account.parked": "账号被停",
     "account.released": "账号放回",
   };
   let logState = null;
   let logsLoading = false;
+
+  function emptyLogState() {
+    return { pool: null, requests: { items: [], seq: 0 }, image: null, cleanup: null };
+  }
 
   async function loadLogs() {
     if (logsLoading) return;
@@ -2390,11 +2735,32 @@
         api("image-errors?limit=200").catch((err) => ({ error: err.message })),
         api("images/cleanup-log?limit=200").catch((err) => ({ error: err.message })),
       ]);
-      logState = { pool, requests, image, cleanup };
+      logState = {
+        pool,
+        requests: { ...(requests || {}), items: Array.isArray(requests?.items) ? requests.items.slice() : [] },
+        image,
+        cleanup,
+      };
       renderLogs();
     } finally {
       logsLoading = false;
     }
+  }
+
+  /** 实时轮询到的请求增量并进时间轴；按 seq 去重，避免和首次拉取的 200 条重复。 */
+  function mergeRequestRows(items) {
+    if (!Array.isArray(items) || !items.length) return;
+    if (!logState) logState = emptyLogState();
+    const current = Array.isArray(logState.requests?.items) ? logState.requests.items : [];
+    const seen = new Set(current.map((entry) => entry?.seq).filter((seq) => seq !== undefined));
+    const merged = current.slice();
+    for (const item of items) {
+      if (item?.seq !== undefined && seen.has(item.seq)) continue;
+      if (item?.seq !== undefined) seen.add(item.seq);
+      merged.push(item);
+    }
+    merged.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+    logState.requests = { ...(logState.requests || {}), items: merged.slice(0, 300) };
   }
 
   function poolEventText(event) {
@@ -2408,28 +2774,37 @@
     return bits.length ? `${head}：${bits.join(" · ")}` : head;
   }
 
-  /** 四路数据归一成同一种行：什么时候、哪来的、哪个号、成没成、一句话摘要。 */
+  /** 四路数据归一成同一种行：什么时候、什么类型、哪个号、成没成、耗时、一句话摘要。 */
   function logRows() {
     const rows = [];
     for (const event of logState?.pool?.events || []) {
       rows.push({
         at: event.at,
-        source: "pool",
+        type: "pool",
         who: event.tag || "",
-        // 池事件里只有 sweep.error 是失败；其余是「发生了什么」，不算错。
-        ok: event.ok !== false && !String(event.kind).endsWith(".error"),
+        // 池事件里只有 *.error / sweep.guard 是失败；其余是「发生了什么」，不算错。
+        ok: event.ok !== false && !String(event.kind).endsWith(".error") && event.kind !== "sweep.guard",
+        ms: typeof event.ms === "number" ? event.ms : null,
         text: poolEventText(event),
         raw: event,
       });
     }
     for (const entry of logState?.requests?.items || []) {
-      const bits = [entry.kind === "text" ? "文本" : "生图"];
+      const bits = [];
       if (entry.model) bits.push(entry.model);
       if (entry.code) bits.push(entry.code);
       if (entry.status) bits.push(String(entry.status));
-      if (typeof entry.ms === "number") bits.push(`${entry.ms}ms`);
       if (entry.reason) bits.push(entry.reason);
-      rows.push({ at: entry.at, source: "request", who: entry.tag || "", ok: entry.ok === true, text: bits.join(" · "), raw: entry });
+      if (entry.attempt && entry.attempt > 1) bits.push(`第 ${entry.attempt} 次`);
+      rows.push({
+        at: entry.at,
+        type: entry.kind === "text" ? "text" : "image",
+        who: entry.tag || "",
+        ok: entry.ok === true,
+        ms: typeof entry.ms === "number" ? entry.ms : null,
+        text: bits.join(" · ") || "—",
+        raw: entry,
+      });
     }
     for (const entry of logState?.image?.items || []) {
       const bits = [entry.kind === "request" ? "整单" : "单号"];
@@ -2438,9 +2813,10 @@
       if (entry.message) bits.push(String(entry.message).slice(0, 120));
       rows.push({
         at: entry.at,
-        source: "image",
+        type: "imageError",
         who: entry.tag || entry.email || "",
         ok: false,
+        ms: typeof entry.ms === "number" ? entry.ms : null,
         text: bits.join(" · "),
         raw: entry,
       });
@@ -2448,9 +2824,10 @@
     for (const entry of logState?.cleanup?.items || []) {
       rows.push({
         at: entry.at,
-        source: "cleanup",
+        type: "cleanup",
         who: "",
         ok: !(entry.failed > 0),
+        ms: null,
         text: `${CLEANUP_TRIGGER_TEXT[entry.trigger] || entry.trigger} · 删除 ${entry.deleted ?? 0}`
           + ` · 释放 ${entry.bytes ? formatBytes(entry.bytes) : "—"}`
           + (entry.failed ? ` · 失败 ${entry.failed}` : ""),
@@ -2460,27 +2837,37 @@
     return rows.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
   }
 
+  function logDuration(ms) {
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "—";
+    return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+  }
+
+  function logResultText(item) {
+    if (item.ok) return item.type === "pool" || item.type === "cleanup" ? "完成" : "成功";
+    return item.type === "pool" ? "异常" : "失败";
+  }
+
   function renderLogs() {
     const body = $("logsRows");
     if (!body) return;
-    const source = $("logsSource")?.value || "";
+    const type = $("logsSource")?.value || "";
     const onlyFail = $("logsOnlyFail")?.checked === true;
     const all = logRows();
-    const rows = all.filter((row) => (!source || row.source === source) && (!onlyFail || !row.ok));
+    const rows = all.filter((row) => (!type || row.type === type) && (!onlyFail || !row.ok));
 
     const info = $("logsInfo");
     if (info) {
       const failedSources = [
         ["pool", logState?.pool],
-        ["request", logState?.requests],
-        ["image", logState?.image],
+        ["requests", logState?.requests],
+        ["imageError", logState?.image],
         ["cleanup", logState?.cleanup],
-      ].filter(([, value]) => value?.error).map(([key]) => LOG_SOURCE_TEXT[key]);
+      ].filter(([, value]) => value?.error).map(([key]) => LOG_SOURCE_TEXT[key] || key);
       const base = rows.length < all.length
         ? `共 ${all.length} 条，筛后 ${rows.length} 条`
         : `共 ${all.length} 条`;
       info.textContent = failedSources.length
-        ? `${base} · ${failedSources.map((key) => LOG_SOURCE_TEXT[key]).join("/")} 读取失败`
+        ? `${base} · ${failedSources.join("/")} 读取失败`
         : base;
     }
 
@@ -2490,7 +2877,7 @@
       const cell = el("td", "", all.length
         ? "当前筛选下没有记录。"
         : "还没有日志。等巡检跑一次、或发一个请求之后再来看看。");
-      cell.colSpan = 4;
+      cell.colSpan = 6;
       row.append(cell);
       body.append(row);
       return;
@@ -2499,13 +2886,17 @@
       const row = el("tr");
       const time = el("td", "log-time", formatShortTime(item.at));
       time.title = item.at;
-      const src = el("td", "");
-      src.append(el("span", "pill " + (LOG_SOURCE_CLASS[item.source] || "neutral"),
-        LOG_SOURCE_TEXT[item.source] || item.source));
-      const who = el("td", "log-num", item.who || "—");
+      const typeTd = el("td", "");
+      typeTd.append(el("span", "pill " + (LOG_SOURCE_CLASS[item.type] || "neutral"),
+        LOG_SOURCE_TEXT[item.type] || item.type));
+      const who = el("td", "log-who", item.who || "—");
+      if (item.who) who.title = item.who;
+      const result = el("td", "");
+      result.append(el("span", "pill " + (item.ok ? "good" : "bad"), logResultText(item)));
+      const ms = el("td", "log-num", logDuration(item.ms));
       const text = el("td", "log-args", item.text);
       text.title = JSON.stringify(item.raw).slice(0, 900);
-      row.append(time, src, who, text);
+      row.append(time, typeTd, who, result, ms, text);
       body.append(row);
     }
   }
@@ -2973,74 +3364,12 @@
     }
   }
 
-  function renderLiveRows() {
-    const body = $("liveRows");
-    if (!body) return;
-    body.replaceChildren();
-    // 新的在最上面：排查时看的是「刚刚发生了什么」。
-    const rows = liveState.rows.slice().reverse();
-    $("liveLogInfo").textContent = rows.length
-      ? `最近 ${rows.length} 条 · 内存环形缓冲，进程重启即清空`
-      : "";
-    if (!rows.length) {
-      const tr = el("tr", "empty-row");
-      const td = el("td", "", "还没有请求。图片或文本请求经过本插件后，这里会实时出现一条。");
-      td.colSpan = 6;
-      tr.append(td);
-      body.append(tr);
-      return;
-    }
-    const labels = slotLabelMap();
-    for (const entry of rows) {
-      const tr = el("tr");
-
-      const time = el("td", "log-time", formatShortTime(entry.at));
-      time.title = entry.at;
-
-      const kind = el("td");
-      kind.append(el("span", "pill " + (entry.kind === "text" ? "plan" : "neutral"),
-        entry.kind === "text" ? "文本" : "图片"));
-
-      const acct = el("td");
-      const name = el("span", "acct-name", labels.get(entry.tag) || entry.tag || "—");
-      if (entry.tag) name.title = entry.tag;
-      acct.append(name);
-
-      const result = el("td");
-      const pill = el("span", "pill " + (entry.ok ? "good" : errorPillClass(entry.code)),
-        entry.ok ? "成功" : (errorLabel(entry.code) || entry.code || "失败"));
-      const hint = entry.ok ? "" : errorHint(entry.code);
-      if (hint) pill.title = hint;
-      result.append(pill);
-
-      const cost = el("td", "log-num" + (typeof entry.ms === "number" ? "" : " zero"),
-        typeof entry.ms === "number" ? liveSecs(entry.ms) : "—");
-      if (typeof entry.ttfbMs === "number") {
-        cost.append(el("div", "cell-sub", "首字 " + liveSecs(entry.ttfbMs)));
-      }
-
-      const detail = el("td", "log-args");
-      const bits = [];
-      if (entry.model) bits.push(entry.model);
-      if (entry.n) bits.push(`${entry.n} 张`);
-      if (entry.attempt) bits.push(`第 ${entry.attempt} 次`);
-      if (entry.status) bits.push(`HTTP ${entry.status}`);
-      if (entry.upstreamStatus && entry.upstreamStatus !== entry.status) {
-        bits.push(`上游 ${entry.upstreamStatus}`);
-      }
-      detail.textContent = bits.join(" · ") || "—";
-      if (entry.requestId) detail.title = "request " + entry.requestId;
-
-      tr.append(time, kind, acct, result, cost, detail);
-      body.append(tr);
-    }
-  }
-
   // 增量合并：reset 表示服务端 seq 比我们的游标还小（进程重启过），整段替换。
   function applyRequestBatch(payload) {
     const items = Array.isArray(payload?.items) ? payload.items : [];
     if (payload?.reset) {
       liveState.rows = items.slice();
+      if (logState?.requests) logState.requests.items = items.slice();
     } else if (items.length) {
       liveState.rows = liveState.rows.concat(items);
     }
@@ -3051,7 +3380,9 @@
     if (Number.isFinite(seq)) liveState.seq = seq;
     if (payload?.since) liveState.since = payload.since;
     if (payload?.pid) liveState.pid = payload.pid;
-    renderLiveRows();
+    // 运行指标与统一日志共用同一份请求增量：只合并一次，不额外打 4 个日志接口。
+    mergeRequestRows(items);
+    renderLogs();
     $("liveStatus").textContent = liveStatusText();
   }
 
@@ -3068,7 +3399,8 @@
     liveState.seq = Number(recent.seq) || 0;
     liveState.since = recent.since || null;
     liveState.pid = recent.pid || null;
-    renderLiveRows();
+    mergeRequestRows(liveState.rows);
+    renderLogs();
     $("liveStatus").textContent = liveStatusText();
   }
 
@@ -3086,7 +3418,7 @@
     }
   }
 
-  // 页面直接落在「运行」页时，setup() 先 tab() 再 refreshData()，此时 snapshot 还是
+  // 页面直接落在「运行日志」页时，setup() 先 tab() 再 refreshData()，此时 snapshot 还是
   // null，slotLabelMap() 为空 —— 账号列只能显示 s<sha10> 槽位号。等 /api/stats 回来
   // 后重画一次，把邮箱标签补上；轮询只推新行，不会自己修好预测/活跃度两块。
   function renderLiveLabels() {
@@ -3094,7 +3426,7 @@
     renderLiveForecast(liveState.payload);
     renderLiveActivity(liveState.payload);
     renderLiveBatches(liveState.payload);
-    renderLiveRows();
+    renderLogs();
   }
 
   function stopLive() {
@@ -3105,7 +3437,7 @@
   }
 
   function liveWanted() {
-    return activeTab === "live" && $("liveAuto")?.checked === true && !document.hidden;
+    return activeTab === "runLogs" && $("liveAuto")?.checked === true && !document.hidden;
   }
 
   // 只负责开/关定时器；数据拉取由 startLive（全量）和 pollLiveRequests（增量）负责。
@@ -3138,8 +3470,7 @@
     });
     hidden("overviewPanel", next !== "stats");
     hidden("importPanel", next !== "import");
-    hidden("livePanel", next !== "live");
-    hidden("logsPanel", next !== "logs");
+    hidden("runLogsPanel", next !== "runLogs");
     hidden("imagesPanel", next !== "images");
     hidden("settingsPanel", next !== "settings");
     // 导入页没有对应的 tab —— 它是导航右侧那个按钮。这里给按钮加个「正在这里」的圈，
@@ -3148,16 +3479,16 @@
     // 图片页 / 设置页的数据量跟账号页无关，切过去才拉
     //（服务端有 30 秒目录缓存，重复切不贵）。
     if (next === "images") loadImages();
-    // 日志页：时间轴（四路合一）+ 两张明细表（生图错误、清理），一起拉。
-    if (next === "logs") {
+    // 运行日志页：运行指标 + 统一时间轴（四路合一）+ 两张明细表，一起拉。
+    if (next === "runLogs") {
+      void startLive();
       loadLogs();
       loadCleanupLog();
       loadImageErrorLog();
     }
     if (next === "settings") loadPolicy();
-    // 运行页每 2 秒轮询一次，切走必须立刻停，否则会在后台一直打本地服务。
-    if (next === "live") startLive();
-    else stopLive();
+    // 运行指标每 2 秒轮询一次，切走必须立刻停，否则会在后台一直打本地服务。
+    if (next !== "runLogs") stopLive();
   }
 
   function setup() {
@@ -3176,6 +3507,9 @@
 
     // 调度策略：保存按钮 + 批量分级。
     $("policySave")?.addEventListener("click", () => { void savePolicy(); });
+    $("sweepSave")?.addEventListener("click", () => { void savePolicy(); });
+    $("sweepRunNow")?.addEventListener("click", () => { void runSweepNow(); });
+    $("sweepApplyRecommend")?.addEventListener("click", applySweepRecommend);
     document.querySelectorAll(".batch-tier").forEach((button) =>
       button.addEventListener("click", () => { void setBatchTier(button.dataset.tier); }));
 
@@ -3186,7 +3520,7 @@
     // 回到前台重新拉全量，避免只看到增量、错过这期间的全局变化。
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) stopLive();
-      else if (activeTab === "live") void startLive();
+      else if (activeTab === "runLogs") void startLive();
     });
 
     $("checkPaste").addEventListener("click", async () => {
@@ -3382,8 +3716,7 @@
 
     $("refreshAccounts").addEventListener("click", () =>
       withOp("refreshAccounts", "刷新中…", () => refreshData()));
-    $("refreshAllPool").addEventListener("click", () =>
-      withOp("refreshAllPool", "检测中…", (progress) => refreshAccounts({ all: true }, progress)));
+    $("refreshAllPool").addEventListener("click", () => { void refreshAllSmart(); });
     $("syncProviders")?.addEventListener("click", () =>
       withOp("syncProviders", "同步中…", syncProvidersNow));
     $("refreshStatsQuota")?.addEventListener("click", () =>
@@ -3396,6 +3729,7 @@
         togglePickAll(event.target.checked);
       });
     }
+    $("poolBatchAuth")?.addEventListener("click", () => { void batchRefreshAuth(); });
     $("poolBatchCheck")?.addEventListener("click", batchRefreshQuota);
     $("poolBatchRemove")?.addEventListener("click", batchRemoveAccounts);
     $("poolBatchClear")?.addEventListener("click", () => {
@@ -3572,7 +3906,7 @@
     $("logsRefresh")?.addEventListener("click", () => { void loadLogs(); });
     $("logsSource")?.addEventListener("change", renderLogs);
     $("logsOnlyFail")?.addEventListener("change", renderLogs);
-    $("goLogs")?.addEventListener("click", () => tab("logs"));
+    $("goLogs")?.addEventListener("click", () => tab("runLogs"));
     // 拖动框选：按住某一行（或某张卡片）往下/往上划过一片就连续选中（像文件管理器）。
     // 重绘会换掉鼠标下的节点，所以只在选择真的变了时才重绘，否则会打转。
     // 挂在外层容器上、用 [data-name] 找目标：列表的行和网格的卡片都带这个属性。
@@ -3624,6 +3958,10 @@
     else if (location.hash === "#action=batch-import") {
       tab("import");
       $("pasteAccounts").focus();
+    } else {
+      // 深链：#tab=runLogs / #tab=settings 直接落到对应页，方便排查时收藏。
+      const hashTab = new URLSearchParams(location.hash.replace(/^#/, "")).get("tab");
+      if (["stats", "images", "runLogs", "settings"].includes(hashTab)) tab(hashTab);
     }
     updateLineCounter();
     setBusy(false);

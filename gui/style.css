@@ -218,15 +218,46 @@ tbody tr:last-child td { border-bottom: 0 }
 .history-chart { display: flex; align-items: flex-end; gap: 4px; height: 112px; margin-top: 12px }
 .history-day { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0 }
 .history-bars { position: relative; display: flex; align-items: flex-end; gap: 3px; height: 84px; padding-top: 16px; width: 100%; justify-content: center }
-.history-bar { width: 45%; min-height: 2px; border-radius: 3px 3px 0 0 }
-.history-bar.ok { background: var(--good) }
-.history-bar.fail { background: var(--bad) }
+/* 单柱堆叠：成功在下、失败在上，柱高是两者之和。 */
+.history-stack { display: flex; flex-direction: column-reverse; width: 56%; min-height: 2px; border-radius: 3px 3px 0 0; overflow: hidden; background: var(--bg-soft) }
+.history-stack.is-empty { background: var(--line) }
+.history-seg { min-height: 1px }
+.history-seg.ok { background: var(--good) }
+.history-seg.fail { background: var(--bad) }
+.history-legend { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); white-space: nowrap }
+.legend-dot { display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-left: 4px }
+.legend-dot.ok { background: var(--good) }
+.legend-dot.fail { background: var(--bad) }
 .history-total { position: absolute; top: 0; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: baseline; gap: 1px; font-size: 10px; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none }
-.history-total b { font-weight: 650 }
-.history-total b.ok { color: var(--good) }
-.history-total b.fail { color: var(--bad) }
+.history-total b { font-weight: 650; color: var(--text) }
 .history-total i { font-style: normal; color: var(--muted); opacity: .6 }
 .history-day > span { font-size: 10px; color: var(--muted); white-space: nowrap }
+
+/* 失败原因：环形图 + 图例 */
+.fail-donut { margin-top: 10px; display: flex; flex-direction: column; gap: 10px }
+.donut-wrap { position: relative; width: 168px; height: 168px; margin: 2px auto 0 }
+.donut-svg { display: block; width: 168px; height: 168px }
+.donut-seg { transition: opacity .15s ease }
+.donut-seg:hover { opacity: .78 }
+.donut-seg.c0 { stroke: var(--bad) }
+.donut-seg.c1 { stroke: var(--warn) }
+.donut-seg.c2 { stroke: var(--accent) }
+.donut-seg.c3 { stroke: var(--neutral) }
+.donut-seg.c4 { stroke: var(--muted) }
+.donut-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none }
+.donut-center strong { font-size: 24px; line-height: 1.1; font-weight: 740; font-variant-numeric: tabular-nums }
+.donut-center span { font-size: 11px; color: var(--muted) }
+.donut-legend { display: flex; flex-direction: column; gap: 5px }
+.donut-item { display: grid; grid-template-columns: 9px minmax(0, 1fr) 42px 42px; gap: 7px; align-items: center; font-size: 12px }
+.donut-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block }
+.donut-dot.c0 { background: var(--bad) }
+.donut-dot.c1 { background: var(--warn) }
+.donut-dot.c2 { background: var(--accent) }
+.donut-dot.c3 { background: var(--neutral) }
+.donut-dot.c4 { background: var(--muted) }
+.donut-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.donut-num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650 }
+.donut-pct { text-align: right; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums }
 .fail-breakdown { margin-top: 10px; display: flex; flex-direction: column; gap: 7px }
 .fail-row { display: grid; grid-template-columns: minmax(0, 1fr) 42px; gap: 8px; align-items: center; font-size: 12px }
 .fail-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -234,13 +265,41 @@ tbody tr:last-child td { border-bottom: 0 }
 .fail-fill { height: 100%; border-radius: 3px; background: var(--bad) }
 .insight-empty { color: var(--muted); font-size: 12px; margin-top: 10px }
 
-/* 失效分类 */
-.dead-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 11px; margin-top: 12px }
-.dead-group { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; cursor: pointer; text-align: left; font: inherit; color: inherit }
-.dead-group:hover { border-color: var(--bad-line) }
-.dead-group[aria-pressed="true"] { border-color: var(--bad); background: var(--bad-bg) }
-.dead-group b { display: block; font-size: 22px; font-weight: 740; color: var(--bad); font-variant-numeric: tabular-nums }
-.dead-group small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; line-height: 1.45 }
+/* 账号构成分段条 + 可恢复资源 */
+.composition { margin-top: 13px; display: flex; flex-direction: column; gap: 8px }
+.composition-bar { display: flex; height: 10px; border-radius: 99px; overflow: hidden; background: var(--bg-soft); border: 1px solid var(--line) }
+.composition-seg { min-width: 3px }
+.composition-seg.available { background: var(--good) }
+.composition-seg.limited { background: var(--warn) }
+.composition-seg.unchecked { background: var(--neutral-line) }
+.composition-seg.renew { background: var(--accent-line) }
+.composition-seg.dead { background: var(--bad) }
+.composition-legend { display: flex; flex-wrap: wrap; gap: 6px 14px }
+.composition-item { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted) }
+.composition-item b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 680 }
+.composition-dot { width: 7px; height: 7px; border-radius: 2px; display: inline-block }
+.composition-dot.available { background: var(--good) }
+.composition-dot.limited { background: var(--warn) }
+.composition-dot.unchecked { background: var(--neutral-line) }
+.composition-dot.renew { background: var(--accent-line) }
+.composition-dot.dead { background: var(--bad) }
+.recoverable-line { margin-top: 9px; font-size: 12px; color: var(--muted) }
+.recoverable-line:empty { display: none }
+
+/* 失效分类：紧凑 chips，点一下选中该类全部账号 */
+.dead-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px }
+.dead-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+  border: 1px solid var(--bad-line); border-radius: 99px; background: var(--bad-bg);
+  color: var(--bad); font: inherit; font-size: 12px; font-weight: 620; cursor: pointer;
+}
+.dead-chip:hover { border-color: var(--bad) }
+.dead-chip[aria-pressed="true"] { background: var(--bad); border-color: var(--bad); color: #fff }
+.dead-chip[aria-pressed="true"] b { color: #fff }
+.dead-chip b { font-variant-numeric: tabular-nums; font-weight: 740 }
+.dead-empty { font-size: 12px; color: var(--muted) }
+.batch-hint { margin: 7px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--muted) }
+.batch-hint strong { color: var(--text); font-weight: 650 }
 
 /* 账号列表：筛选 / 批量栏 */
 .pool-filter { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px }
@@ -262,13 +321,13 @@ tbody tr:last-child td { border-bottom: 0 }
 .pool-table th { position: sticky; top: 0; z-index: 2; background: var(--bg-soft); box-shadow: inset 0 -1px var(--line) }
 .pool-table td, .pool-table th { padding: 8px 10px; vertical-align: middle }
 .pool-table .col-pick { width: 36px }
-.pool-table .col-label { width: 144px }
+.pool-table .col-label { width: 190px }
 .pool-table .col-plan { width: 84px }
-.pool-table .col-status { width: 202px }
+.pool-table .col-status { width: 196px }
 .pool-table .col-quota { width: 96px }
 .pool-table .col-calls { width: 96px }
 .pool-table .col-checked { width: 126px }
-.pool-table .col-act { width: 208px }
+.pool-table .col-act { width: 196px }
 .pool-table th.pick, .pool-table td.pick { text-align: center; font-variant-numeric: normal; color: var(--text) }
 .pool-table td.pick input { width: 15px; height: 15px; cursor: pointer; accent-color: var(--accent) }
 .pool-table tr.account-row:hover td { background: var(--row-hover) }
@@ -465,6 +524,9 @@ footer { text-align: center; margin-top: 18px; color: var(--muted); font-size: 1
 .settings-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
 .settings-hint { margin: 11px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.55 }
 .settings-hint:empty { display: none }
+/* 策略下拉的选项是整句中文，不能沿用 num-input 的 64px 窄宽 */
+#policySweepAuthMode, #policyStrategy { width: auto; min-width: 210px; text-align: left }
+#policyStrategy { min-width: 250px }
 @media (max-width: 560px) { .settings-grid { grid-template-columns: 1fr } }
 
 /* ---------- 清理日志 ---------- */
@@ -511,3 +573,20 @@ footer { text-align: center; margin-top: 18px; color: var(--muted); font-size: 1
 .live-table td.log-num.zero { color: var(--muted); font-weight: 450 }
 .live-table td.log-args { color: var(--muted); font-size: 11.5px }
 .live-table tr.empty-row td { text-align: center; color: var(--muted); padding: 26px 10px }
+
+/* ---------- 运行日志：统一时间轴 + 可展开明细 ---------- */
+.runlogs-wrap { max-height: 520px; margin-top: 10px }
+.runlogs-table { min-width: 760px }
+.runlogs-table .col-log-time { width: 112px }
+.runlogs-table .col-log-type { width: 92px }
+.runlogs-table .col-log-who { width: 128px }
+.runlogs-table .col-log-result { width: 72px }
+.runlogs-table .col-log-ms { width: 70px }
+.runlogs-table td.log-who { font-size: 11.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.log-details { margin-top: 18px; border: 1px solid var(--line); border-radius: 11px; padding: 10px 13px; background: var(--bg-soft) }
+.log-details > summary { cursor: pointer; font-size: 12.5px; font-weight: 650; color: var(--text); display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap }
+.log-details > summary::marker { color: var(--muted) }
+.log-details > summary .muted { font-weight: 450 }
+.log-details-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px }
+.log-details .table-wrap { background: var(--card) }
+.warn-text { color: var(--warn) !important }
