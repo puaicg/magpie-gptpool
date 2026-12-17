@@ -505,6 +505,13 @@
           <p class="settings-hint" id="policyGroupHint"></p>
           <div class="settings-row policy-flags">
             <label class="inline-check"><input type="checkbox" id="policyRefreshOnImport"> <span>导入后立即用 refresh_token 刷新 Token（仅卡密 / AT 复用入池的号；只续期，不跑密码 / MFA）</span></label>
+            <label class="filter-field">默认导入分组
+              <select id="policyDefaultImportGroup" class="num-input" title="导入页单选初始值；Providers 文件选择器导入与命令行未指定 --group 时也按它走">
+                <option value="auto">自动识别（推荐）</option>
+                <option value="normal">普通号</option>
+                <option value="burner">一次性号</option>
+              </select>
+            </label>
           </div>
           <div class="settings-row">
             <label class="filter-field">S <input id="policyWeightS" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
@@ -593,12 +600,24 @@
         </div>
 
         <div class="options-panel">
-          <label class="filter-field">这批账号归类
-            <select id="importGroup" class="num-input" title="普通号：正规邮箱/已完成邮箱验证，受保护；一次性号：批量消耗号">
-              <option value="burner">一次性号（默认）</option>
-              <option value="normal">普通号（正规邮箱/已验证）</option>
-            </select>
-          </label>
+          <fieldset class="import-group-box" id="importGroupBox">
+            <legend>这批账号归类 <span class="muted tiny">（必选一项，默认自动识别）</span></legend>
+            <div class="import-group-options">
+              <label class="group-option">
+                <input type="radio" name="importGroup" value="auto" checked>
+                <span class="group-option-body"><b>自动识别（推荐）</b><small>按 Token 里的邮箱已验证 / 手机号信号判断：检测到的归普通号，其余一次性号</small></span>
+              </label>
+              <label class="group-option">
+                <input type="radio" name="importGroup" value="normal">
+                <span class="group-option-body"><b>全部普通号</b><small>正规邮箱 / 已完成邮箱验证；权重可调，不进失败兜底，批量删除默认跳过</small></span>
+              </label>
+              <label class="group-option">
+                <input type="radio" name="importGroup" value="burner">
+                <span class="group-option-body"><b>全部一次性号</b><small>批量消耗号，可被批量删除 / 失败兜底</small></span>
+              </label>
+            </div>
+            <p class="settings-hint" id="importGroupHint"></p>
+          </fieldset>
           <label class="proxy-label" for="proxyInput">
             <span>HTTP(S) 代理（可选）</span>
             <input id="proxyInput" type="url" spellcheck="false" autocomplete="off" placeholder="例如 http://127.0.0.1:7890（留空时自动检测常见本地代理或直连）">

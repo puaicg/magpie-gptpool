@@ -42,7 +42,7 @@
 [![Magpie](https://img.shields.io/badge/Magpie-Plugin-3177d9)](https://github.com/yetone/magpie)
 [![license](https://img.shields.io/badge/license-MIT-16845c)](./LICENSE)
 [![changelog](https://img.shields.io/badge/changelog-%E6%9B%B4%E6%96%B0%E8%AE%B0%E5%BD%95-6f7d91)](./CHANGELOG.md)
-[![version](https://img.shields.io/badge/version-0.12.14-0f6e56)](./package.json)
+[![version](https://img.shields.io/badge/version-0.12.15-0f6e56)](./package.json)
 
 ---
 
@@ -106,7 +106,10 @@ https://github.com/puaicg/magpie-gptpool
 1. 点 **「选择 TXT 文件」**（或直接把文件拖进虚线框），文件内容会**自动填进下面的文本框**；
 2. 如果某几行格式不对，**就在文本框里直接改**——不用重新上传，改完点「检查账号格式」看预览；
 3. 勾选「跳过格式错误行，仅导入有效账号」（可选），填好代理（需要的话），点 **「导入并授权入池」**。
-4. 导入区的**分组下拉**决定这批号的类型：**一次性号**（默认）或 **普通号**（正规邮箱注册、验证过的免费号，导入后也可以批量改）。分组只影响调度保护，不影响能不能用。
+4. 导入区的**「这批账号归类」单选**决定这批号的类型（必选一项，默认 **自动识别**）：
+   - **自动识别（推荐）**：Token 的 JWT 里 `email_verified: true` 或带 `phone_number` / `phone_number_verified`，或卡密 JSON 顶层带 `phone` 字段 → 归**普通号**；没有这些信号（纯密码 TXT 等）→ 归**一次性号**。预览列表每一行会标出「已验证→普通号 / 未见验证→一次性号」，预览框上方也会汇总「本批检测到 N 个…」。这只是本地可读的声明，不是上游实时确认，随时可以手动改。
+   - **全部普通号** / **全部一次性号**：整批强制指定，不走自动识别。
+   - 默认初始值可在设置页「默认导入分组」改（`auto` / `normal` / `burner`）。分组只影响调度保护，不影响能不能用。
 5. 复用 AT 入池（卡密 JSON / 五列 TXT）的号会在入池后**立刻用 `refresh_token` 续期一次**（只续期、不跑密码/MFA）：顺手验证 RT 真的可用，并拿到新的 AT/RT 写回号池。密码登录入池的号不重复刷。可在设置页「调度策略」关掉（`MAGPIE_GPTFREE_POLICY_REFRESH_ON_IMPORT=0`），命令行对应 `--no-refresh`。
 
 ![在 GPTFree号池页面选择 TXT 或直接粘贴账号后导入](docs/images/import-accounts.jpg)
@@ -170,7 +173,7 @@ https://github.com/puaicg/magpie-gptpool
 | `refresh_token` | 否 | 优先用来续期，轮换后写回号池 |
 | `chatgpt_account_id` | 否 | 落库为 `chatgptAccountId`。AT 的 JWT 里本身带 `chatgpt_account_id` 时可以省；**卖家卡密这类 JWT 里没声明的必须填**，否则会被判成 web-only、文本请求被绕去网页 worker |
 
-命令行等价写法：`magpie-gptpool import accounts.txt --group normal`（不给 `--group` 就是一次性号）。
+命令行等价写法：`magpie-gptpool import accounts.txt --group normal`（`--group auto|normal|burner`，不给就按设置页「默认导入分组」，出厂 `auto` 自动识别）。
 
 > [!WARNING]
 > **不要提交真实凭证 TXT 到 GitHub，也不要把账号密码 / 2FA / Token 粘贴到公开聊天记录。** 本仓库已忽略 `accounts*.txt`、`pool.enc.json` 等敏感文件。
@@ -254,6 +257,7 @@ https://github.com/puaicg/magpie-gptpool
 | **定时巡检** | 开关、间隔、每轮查额度数、每轮续期数、授权处理档位（只查额度 / 401 重登 / 额外续期过期授权）、自动扩容上限、判死复活小时数。面板显示「待检 N 个 · 每轮 M 个 · 约 X 小时轮完」和推荐上限，可「立即巡检」 |
 | **分组调度** | 普通号权重倍率、是否排除失败兜底、批量删除是否跳过普通号。三项默认就是「保护普通号」；被环境变量 `MAGPIE_GPTFREE_POLICY_NORMAL_WEIGHT_MUL` / `..._PROTECT_NORMAL_FALLBACK` / `..._PROTECT_NORMAL_DELETE` 锁定时置灰并写明原因。面板会实时算「普通号占可用权重 x% → 调完倍率后约 y%」 |
 | **导入后刷新 Token** | 复用 AT 入池后是否立刻用 `refresh_token` 续期一次（默认开；环境变量 `MAGPIE_GPTFREE_POLICY_REFRESH_ON_IMPORT`） |
+| **默认导入分组** | `auto`（自动识别，默认）/ `normal` / `burner`。导入页单选的初始值，Providers 原生导入与命令行未指定 `--group` 时也按它走（环境变量 `MAGPIE_GPTFREE_POLICY_DEFAULT_IMPORT_GROUP`） |
 | **立即清理** | 不受保留天数和时段限制，删掉早于 N 天的图片，用来临时腾地方。这次清理不改全局保留天数 |
 | **清理日志 / 生图错误日志** | 已移到「运行日志」页的可展开明细区 |
 
@@ -360,9 +364,11 @@ Magpie 只看到一条「GPTFree号池」记录，**具体用哪个号完全由�
 
 ### 普通号与一次性号
 
-每个账号有一个**人工标注**的分组：`normal`（普通号：正规邮箱注册、验证过的免费号）或
-`burner`（一次性号，默认，历史账号全归这档）。系统判断不了「邮箱正不正规、验证过没有」，
-所以只能自己标：导入时选、面板里勾选批量改（「设为普通号 / 设为一次性号」）。
+每个账号有一个分组：`normal`（普通号：正规邮箱注册、验证过的免费号）或
+`burner`（一次性号，默认，历史账号全归这档）。导入时默认**自动识别**：AT 的 JWT 里
+`email_verified: true` / 带 `phone_number`，或卡密 JSON 顶层带 `phone` 字段 → 普通号；
+读不到这些信号的（纯密码 TXT 等）→ 一次性号。它只是本地可读的声明、不是上游实时确认，
+所以导入页也能整批强制指定，面板里勾选可批量改（「普通号 / 一次性号」）。
 
 调度上是**混合轮换，不是独立队列**：可用号里两组一起按权重排，保护体现在三处
 （`poolPolicy.groupPolicy`，设置页可改）：
@@ -373,9 +379,9 @@ Magpie 只看到一条「GPTFree号池」记录，**具体用哪个号完全由�
 | 不进失败兜底 `protectNormalFromFallback` | `true` | 可用号全试完才轮到兜底时，普通号不参与，留着下次正常调度 |
 | 批量删除保护 `protectNormalFromBatchDelete` | `true` | 面板批量删除默认跳过普通号并提示；单条移除照旧，`force: true` 可强删 |
 
-分组**不会被重新导入降级**：已有普通号重新导入（哪怕这次没选分组）仍保持普通号；已有一次性号在重新导入时选了普通号会**升级**成普通号。想降回一次性号，用面板批量栏「一次性号」或 `POST /api/accounts/group`。
+分组**不会被重新导入降级**：已有普通号重新导入（哪怕这次没选分组）仍保持普通号；已有一次性号在重新导入时选了普通号（或自动识别判定为已验证）会**升级**成普通号。想降回一次性号，用面板批量栏「一次性号」或 `POST /api/accounts/group`。
 
-> Providers 文件选择器（Magpie 原生导入）默认按一次性号入池；要普通号请走左侧「GPTFree号池」页面的导入区选分组，或导入后批量设类型。
+> Providers 文件选择器（Magpie 原生导入）没有分组选择框：按设置页「默认导入分组」走，出厂 `auto`（带邮箱已验证 / 手机号信号的卡密自动归普通号）；也可以在导入后于总览批量设类型。
 
 ### 第三层：一次请求开两条通道
 

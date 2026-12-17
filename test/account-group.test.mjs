@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -188,12 +188,73 @@ test("import refreshes the token once right after a reused-AT account is saved",
   assert.equal(called, 0);
 });
 
+test("auto import group detects verified email / phone signals and explicit group overrides", async () => {
+  const verifiedToken = futureJwt(); // JWT 里带 email_verified: true
+  const plainToken = [
+    Buffer.from('{"alg":"RS256"}').toString("base64url"),
+    Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url"),
+    "sig",
+  ].join(".");
+  const cardVerified = JSON.stringify({
+    email: "verified@outlook.com", password: "p", "2fa": seed,
+    access_token: verifiedToken, refresh_token: "rt", chatgpt_account_id: "acct",
+  });
+  const cardUnverified = JSON.stringify({
+    email: "plain@outlook.com", password: "p", "2fa": seed,
+    access_token: plainToken, refresh_token: "rt",
+  });
+  const cardPhoneOnly = JSON.stringify({
+    email: "phone@outlook.com", password: "p", "2fa": seed, phone: "611593830",
+  });
+  const stored = [];
+  const auto = await runBatch({
+    file: "virtual.jsonl",
+    read: async () => [cardVerified, cardUnverified, cardPhoneOnly].join("\n"),
+    consent: true,
+    login: async (account) => {
+      // 只有 phone 字段、没有 AT 的卡密走密码登录；其余必须复用 AT。
+      if (account.email === "phone@outlook.com") {
+        return { tokens: { access: verifiedToken, refresh: "rt" } };
+      }
+      throw new Error("should reuse token");
+    },
+    verifyToken: async () => ({ accepted: true }),
+    savePool: async (record) => { stored.push(record); },
+    checkQuota: null,
+  });
+  assert.equal(auto.added, 3);
+  assert.equal(auto.group, "auto");
+  assert.deepEqual(auto.groupCounts, { normal: 2, burner: 1 });
+  const byEmail = new Map(stored.map((r) => [r.email, r.group]));
+  assert.equal(byEmail.get("verified@outlook.com"), "normal");
+  assert.equal(byEmail.get("plain@outlook.com"), "burner");
+  assert.equal(byEmail.get("phone@outlook.com"), "normal");
+
+  // 显式整批指定优先于自动识别。
+  const forced = await runBatch({
+    file: "virtual.jsonl", read: async () => cardVerified, consent: true,
+    group: "burner",
+    login: () => { throw new Error("should reuse token"); },
+    verifyToken: async () => ({ accepted: true }),
+    savePool: async (record) => { stored.push(record); },
+    checkQuota: null,
+  });
+  assert.equal(forced.group, "burner");
+  assert.deepEqual(forced.groupCounts, { normal: 0, burner: 1 });
+  assert.equal(stored.at(-1).group, "burner");
+});
+
 test("group policy defaults keep legacy behavior and normalizes overrides", () => {
   const def = normalizePoolPolicy({});
   assert.equal(def.groupPolicy.normalWeightMul, 1);
   assert.equal(def.groupPolicy.protectNormalFromFallback, true);
   assert.equal(def.groupPolicy.protectNormalFromBatchDelete, true);
   assert.equal(def.refreshOnImport, true);
+  assert.equal(def.defaultImportGroup, "auto");
+  // 兼容旧字段名 nativeImportGroup
+  assert.equal(normalizePoolPolicy({ nativeImportGroup: "normal" }).defaultImportGroup, "normal");
+  assert.equal(normalizePoolPolicy({ defaultImportGroup: "burner" }).defaultImportGroup, "burner");
+  assert.equal(normalizePoolPolicy({ defaultImportGroup: "whatever" }).defaultImportGroup, "auto");
   const custom = normalizePoolPolicy({
     groupPolicy: { normalWeightMul: 99, protectNormalFromFallback: false, protectNormalFromBatchDelete: false },
   });
@@ -310,6 +371,123 @@ test("native Providers import forwards the selected group to the batch", async (
   });
   await override.authorize({ group: "normal" });
   assert.equal(calls[1].options.group, "normal");
+});
+
+test("GUI import sends the selected group to the batch and legacy clients fall back to defaultImportGroup", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gptfree-group-start-"));
+  const prevHome = process.env.MAGPIE_GPTFREE_HOME;
+  process.env.MAGPIE_GPTFREE_HOME = dir;
+  const card = JSON.stringify({
+    email: "buyer@outlook.com", password: "p", "2fa": seed,
+    access_token: futureJwt(), refresh_token: "rt", chatgpt_account_id: "acct",
+  });
+  const seen = [];
+  const batch = async (opts) => {
+    seen.push({ group: opts.group, refreshOnImport: opts.refreshOnImport });
+    return {
+      total: 1, added: 1, reused: 1, group: opts.group,
+      failed: [], duplicates: 0, invalid: [],
+    };
+  };
+  const service = createGuiService({
+    port: 0, batch,
+    statsStore: createInMemoryStatsStore(),
+    sessionFile: false, onPoolChange: null,
+  });
+  try {
+    const addr = await service.listen();
+    const base = "http://127.0.0.1:" + addr.port + "/";
+    const ui = await fetch(base + "ui");
+    const html = await ui.text();
+    // 更新后 WebView 不能拿旧 HTML / 旧 app.js，否则新功能像没生效。
+    assert.equal(ui.headers.get("cache-control"), "no-store");
+    assert.equal((await fetch(base + "assets/app.js")).headers.get("cache-control"), "no-store");
+    const token = html.match(/meta name="gptfree-session" content="([0-9a-f]{64})"/)?.[1];
+    const call = async (route, body) => {
+      const r = await fetch(base + "api/" + route, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { Origin: "null", "X-GPTFree-Session": token, "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: r.status, json: await r.json() };
+    };
+    const waitJob = async () => {
+      for (let i = 0; i < 50; i++) {
+        const st = await call("status");
+        if (st.json?.state !== "running") return st.json;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return null;
+    };
+
+    const previewRes = await call("preview", { text: card });
+    assert.equal(previewRes.status, 200);
+    // 预览直接给出自动归类结果：这个卡密带 email_verified，自动识别为普通号。
+    assert.equal(previewRes.json.autoGroups.normal, 1);
+    assert.equal(previewRes.json.verifiedCount, 1);
+    const started = await call("start", {
+      mode: "pool", consent: true, skipInvalid: false, group: "normal", proxy: "",
+    });
+    assert.equal(started.status, 202);
+    assert.equal(started.json.group, "normal");
+    const done = await waitJob();
+    assert.equal(done.state, "completed");
+    assert.equal(done.result.group, "normal");
+    assert.equal(seen.at(-1).group, "normal");
+    assert.equal(seen.at(-1).refreshOnImport, true);
+
+    // 旧版页面（缓存）不带 group 字段：按设置里的 defaultImportGroup 走，而不是硬编码 burner。
+    await writeFile(join(dir, "settings.json"), JSON.stringify({
+      poolPolicy: { defaultImportGroup: "normal" },
+    }));
+    await call("preview", { text: card });
+    const legacy = await call("start", { mode: "pool", consent: true, skipInvalid: false, proxy: "" });
+    assert.equal(legacy.status, 202);
+    assert.equal(legacy.json.group, "normal");
+    await waitJob();
+    assert.equal(seen.at(-1).group, "normal");
+  } finally {
+    await service.close();
+    if (prevHome === undefined) delete process.env.MAGPIE_GPTFREE_HOME;
+    else process.env.MAGPIE_GPTFREE_HOME = prevHome;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("native Providers import falls back to defaultImportGroup from settings", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gptfree-group-native-"));
+  const prevHome = process.env.MAGPIE_GPTFREE_HOME;
+  process.env.MAGPIE_GPTFREE_HOME = dir;
+  const cardPath = join(dir, "card.json");
+  await writeFile(cardPath, JSON.stringify({
+    email: "buyer@outlook.com", password: "p", "2fa": seed,
+    access_token: futureJwt(), refresh_token: "rt", chatgpt_account_id: "acct",
+  }));
+  await writeFile(join(dir, "settings.json"), JSON.stringify({
+    poolPolicy: { defaultImportGroup: "normal" },
+  }));
+  const seen = [];
+  const batch = async (opts) => {
+    seen.push(opts.group);
+    return { total: 1, added: 1, reused: 1, group: opts.group, failed: [], duplicates: 0, invalid: [] };
+  };
+  const service = createGuiService({
+    port: 0, batch,
+    statsStore: createInMemoryStatsStore(),
+    sessionFile: false, onPoolChange: null,
+  });
+  try {
+    const job = await service.startNativeImport(cardPath, { mode: "pool", skipInvalid: false });
+    const first = await job.first;
+    assert.equal(first.ok, true);
+    assert.equal(seen[0], "normal");
+    job.cancel();
+  } finally {
+    await service.close();
+    if (prevHome === undefined) delete process.env.MAGPIE_GPTFREE_HOME;
+    else process.env.MAGPIE_GPTFREE_HOME = prevHome;
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("GUI batch delete skips normal accounts unless forced, and batch group endpoint updates them", async () => {

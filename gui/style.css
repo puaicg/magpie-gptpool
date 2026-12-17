@@ -605,3 +605,16 @@ footer { text-align: center; margin-top: 18px; color: var(--muted); font-size: 1
 .group-chip .group-chip-sub { color: var(--muted); font-size: 11px }
 .group-chip[aria-pressed="true"] .group-chip-sub { color: var(--accent) }
 .policy-subhead { font-size: 12px; font-weight: 680; color: var(--muted); align-self: center; margin-right: 2px }
+
+/* ---------- 导入页：这批账号归类（单选卡片） ---------- */
+.import-group-box { margin: 0 0 12px; padding: 11px 13px 9px; border: 1px solid var(--line); border-radius: 11px; background: var(--bg-soft) }
+.import-group-box legend { padding: 0 4px; font-size: 12.5px; font-weight: 650; color: var(--text) }
+.import-group-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 4px }
+.group-option { display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: pointer; transition: border-color .15s ease, background .15s ease }
+.group-option:hover { border-color: var(--accent-line); background: var(--row-hover) }
+.group-option input { margin-top: 3px; accent-color: var(--accent); width: 15px; height: 15px; flex: none }
+.group-option:has(input:checked) { border-color: var(--accent); background: var(--accent-weak) }
+.group-option-body { display: flex; flex-direction: column; gap: 2px; min-width: 0 }
+.group-option-body b { font-size: 12.5px; color: var(--text); font-weight: 680 }
+.group-option:has(input:checked) .group-option-body b { color: var(--accent-strong) }
+.group-option-body small { font-size: 11px; color: var(--muted); line-height: 1.45 }

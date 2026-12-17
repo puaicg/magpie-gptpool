@@ -4,6 +4,26 @@
 新功能与修复进 patch。每个版本打 `v<version>` tag，Magpie 里看的是 commit，界面页脚和
 `/api/health` 里的 `version` 才是这个号。
 
+## [0.12.15] - 2026-12-17
+
+**导入分组改成「自动识别 + 显眼单选」，修线上普通号仍被识别成一次性号。**
+
+### 新增
+
+- **导入分组自动识别**：AT 的 JWT 里 `https://api.openai.com/profile.email_verified === true` 或带 `phone_number` / `phone_number_verified`，或卡密 JSON 顶层带 `phone` 字段 → 自动归**普通号**；读不到这些信号的（纯密码 TXT 等）→ 一次性号。`lib/account-group.mjs` 新增 `normalizeImportGroup` / `resolveImportGroup`，`credentials.mjs` 新增 `tokenVerifiedHint`。
+- **导入归类改为显眼的单选卡片**（自动识别（推荐）/ 全部普通号 / 全部一次性号），不再是容易忽略的下拉；预览列表每行标出「已验证→普通号 / 未见验证→一次性号」，预览框上方给出本批自动识别汇总（`/api/preview` 新增 `autoGroups` / `verifiedCount` / 每行 `autoGroup`）。
+- **默认导入分组 `defaultImportGroup`**（默认 `auto`）：导入页单选初始值、Providers 原生文件选择器、命令行未指定 `--group` 时都按它走；环境变量 `MAGPIE_GPTFREE_POLICY_DEFAULT_IMPORT_GROUP`，设置页「调度策略」可选 auto/normal/burner。命令行 `--group auto|normal|burner`。
+- 导入完成提示显示分组结果：显式分组显示「导入完成（普通号）」，自动识别显示「自动识别：普通号 X / 一次性号 Y」（`result.groupCounts`）。
+
+### 修复
+
+- **线上导入仍被识别成一次性号**：0.12.14 起后端已支持分组升级，但旧页面缓存 / Providers 原生导入 / 命令行未带 `--group` 都会落到 burner。现在即使请求里没有 `group` 字段（旧页面），后端也按 `defaultImportGroup`（默认 `auto`）走，带验证信号的卡密自动入普通号；`/ui` 与 `/assets/app.js` 补上 `Cache-Control: no-store`，避免插件更新后 WebView 继续用旧 HTML / 旧 JS。
+- 0.12.14 的 `defaultImportGroup` 只认 normal/burner，现在接受 `auto` 并成为默认。
+
+### 测试
+
+`test/account-group.test.mjs` 从 12 例加到 15 例：自动识别（已验证 AT / 无声明 AT / 卡密 phone 字段）+ 显式分组覆盖、`defaultImportGroup` 默认 auto 与旧字段兼容、GUI 预览 `autoGroups`、无 `group` 请求按 `defaultImportGroup` 兜底、`/ui` 与 `assets/app.js` 的 no-store 头、Providers 原生导入默认分组。全量 326 例通过。
+
 ## [0.12.14] - 2026-12-17
 
 **修 0.12.13 分组功能的几个真问题：普通号重新导入升不上去、总览没法按组看/管、类型筛选没联动；顺带补上导入后立即续期 Token。**

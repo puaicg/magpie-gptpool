@@ -230,11 +230,14 @@
       const tr = document.createElement("tr");
       tr.dataset.line = row.line;
       const status = jobStates.get(row.line);
+      const verifyNote = row.verifiedHint === true
+        ? " · 已验证→普通号"
+        : row.verifiedHint === false ? " · 未见验证→一次性号" : "";
       const cols = [
         "#" + row.line, row.email,
         labels[row.format] || row.format,
-        status ? stateLabels[status] || status :
-          row.tokenState ? tokenLabels[row.tokenState] || "待验证" : "等待导入",
+        (status ? stateLabels[status] || status :
+          row.tokenState ? tokenLabels[row.tokenState] || "待验证" : "等待导入") + verifyNote,
       ];
       for (const [i, val] of cols.entries()) {
         const td = el("td", i === 3 ? "status-cell" : "", val);
@@ -259,6 +262,7 @@
       hidden("validation", false);
     } else hidden("validation", true);
     renderPreview(preview.rows);
+    renderImportGroupHint();
     hidden("previewBox", false);
     setBusy(busy);
   }
@@ -362,9 +366,16 @@
         const failed = info.result?.failed ?? info.failed ?? 0;
         const skipped = info.result?.invalid ?? 0;
         const refreshed = info.result?.refreshed ?? 0;
+        const resultGroup = info.result?.group || "auto";
+        const counts = info.result?.groupCounts || null;
+        const groupLabel = resultGroup === "normal" ? "普通号"
+          : resultGroup === "burner" ? "一次性号"
+            : counts
+              ? `自动识别：普通号 ${Number(counts.normal || 0)} / 一次性号 ${Number(counts.burner || 0)}`
+              : "自动识别";
         const providerCount = info.providerCount ?? added;
         if (info.providerConnected === true)
-          notice(`导入完成：本次新增/更新 ${added} 个账号（失败 ${failed}${skipped ? `，已跳过错误行 ${skipped}` : ""}${refreshed ? `，Token 已续期 ${refreshed} 个` : ""}），号池现有 ${providerCount} 个账号（Magpie 里仍是一条供应商记录）`);
+          notice(`导入完成（${groupLabel}）：本次新增/更新 ${added} 个账号（失败 ${failed}${skipped ? `，已跳过错误行 ${skipped}` : ""}${refreshed ? `，Token 已续期 ${refreshed} 个` : ""}），号池现有 ${providerCount} 个账号（Magpie 里仍是一条供应商记录）`);
         else if (info.providerConnected === false)
           notice(info.message || "账号已入池，但连接 Magpie 号池失败；请检查插件状态", true);
         else
@@ -375,6 +386,52 @@
   function stopPolling() {
     if (polling) clearInterval(polling);
     polling = null;
+  }
+  // 导入页「这批账号归类」：单选卡片（自动识别 / 全部普通号 / 全部一次性号）。
+  // 初始值跟随后端策略 defaultImportGroup；用户手动点过就不再覆盖。
+  let importGroupTouched = false;
+  function selectedImportGroup() {
+    const checked = document.querySelector('input[name="importGroup"]:checked');
+    const value = checked?.value;
+    return value === "normal" || value === "burner" ? value : "auto";
+  }
+  function setImportGroup(value) {
+    const wanted = value === "normal" || value === "burner" ? value : "auto";
+    for (const input of document.querySelectorAll('input[name="importGroup"]')) {
+      input.checked = input.value === wanted;
+    }
+    renderImportGroupHint();
+  }
+  function syncImportGroupDefault() {
+    if (importGroupTouched) return;
+    const fallback = snapshot?.defaultImportGroup === "normal" || snapshot?.defaultImportGroup === "burner"
+      ? snapshot.defaultImportGroup : "auto";
+    if (selectedImportGroup() !== fallback) setImportGroup(fallback);
+    else renderImportGroupHint();
+  }
+  function renderImportGroupHint() {
+    const host = $("importGroupHint");
+    if (!host) return;
+    const mode = selectedImportGroup();
+    if (mode === "normal") {
+      host.textContent = "已指定：本批全部归为普通号（不走自动识别）。";
+      return;
+    }
+    if (mode === "burner") {
+      host.textContent = "已指定：本批全部归为一次性号（不走自动识别）。";
+      return;
+    }
+    const auto = preview?.autoGroups;
+    if (!auto || !preview?.count) {
+      host.textContent = "自动识别：Token 里有「邮箱已验证 / 手机号」信号的号归普通号，其余归一次性号；没有 Token 的纯密码 TXT 无法判断，按一次性号入池。";
+      return;
+    }
+    const normal = Number(auto.normal || 0);
+    const burner = Number(auto.burner || 0);
+    const verified = Number(preview.verifiedCount || 0);
+    host.textContent = verified > 0
+      ? `自动识别：本批检测到 ${verified} 个账号有邮箱已验证 / 手机号信号 → 普通号 ${normal} 个，其余 ${burner} 个 → 一次性号（可手动改上面的选项）。`
+      : `自动识别：本批 ${burner} 个账号都没有可判断的验证信号（纯密码 TXT 或 Token 未带声明）→ 全部按一次性号入池；如果它们其实是普通号，请选「全部普通号」。`;
   }
   async function begin() {
     if (busy || !$("consent").checked) return;
@@ -410,7 +467,7 @@
         mode: "pool",
         consent: true,
         skipInvalid,
-        group: $("importGroup")?.value || "burner",
+        group: selectedImportGroup(),
         proxy: $("proxyInput").value.trim(),
       });
       $("progressBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -863,6 +920,7 @@
     // 所以这里顺手渲染，切过去就是对的，不用再等一次请求。
     adoptSettings();
     renderSettings();
+    syncImportGroupDefault();
     // 运行日志页的账号列依赖 slotLabelMap()，快照到了要补画一次（见 renderLiveLabels）。
     if (activeTab === "runLogs") renderLiveLabels();
   }
@@ -961,6 +1019,8 @@
     $("policyProtectFallback").checked = groupPolicy.protectNormalFromFallback !== false;
     $("policyProtectDelete").checked = groupPolicy.protectNormalFromBatchDelete !== false;
     $("policyRefreshOnImport").checked = policy.refreshOnImport !== false;
+    $("policyDefaultImportGroup").value = ["auto", "normal", "burner"].includes(policy.defaultImportGroup)
+      ? policy.defaultImportGroup : "auto";
     $("policyInflight").value = String(
       policy.perAccountImageInflight === undefined ? 1 : policy.perAccountImageInflight,
     );
@@ -999,6 +1059,7 @@
     for (const id of [
       "policyTierAuto", "policyEwma", "policyLatency", "policyHang", "policyInflight", "policySave",
       "policyNormalWeight", "policyProtectFallback", "policyProtectDelete", "policyRefreshOnImport",
+      "policyDefaultImportGroup",
       "policySweepEnabled", "policySweepInterval", "policySweepLimit", "policySweepAuthLimit",
       "policySweepAuthMode", "policySweepAutoScale", "policySweepMaxLimit",
       "policySweepDeadRetryHours", "sweepSave", "sweepApplyRecommend",
@@ -1175,6 +1236,8 @@
       protectNormalFromBatchDelete: $("policyProtectDelete").checked,
     };
     body.refreshOnImport = $("policyRefreshOnImport").checked;
+    const defaultGroup = $("policyDefaultImportGroup").value;
+    body.defaultImportGroup = ["auto", "normal", "burner"].includes(defaultGroup) ? defaultGroup : "auto";
     // 策略决定谁领跑；巡检决定多久问一次额度。两者都在 /api/policy 里落盘。
     body.rotation = {
       strategy: $("policyStrategy").value,
@@ -3832,7 +3895,7 @@
       try {
         const res = await api("oauth/start", {
           open: true,
-          group: $("importGroup")?.value || "burner",
+          group: selectedImportGroup(),
           proxy: $("proxyInput").value.trim(),
         });
         oauthId = res.id || "";
@@ -3988,6 +4051,11 @@
     $("poolTypeFilter")?.addEventListener("change", (event) => {
       setTypeFilter(event.target.value);
     });
+    document.querySelectorAll('input[name="importGroup"]').forEach((input) =>
+      input.addEventListener("change", () => {
+        importGroupTouched = true;
+        renderImportGroupHint();
+      }));
     $("poolSortSelect")?.addEventListener("change", (event) => {
       const preset = SORT_PRESETS[event.target.value] || SORT_PRESETS.default;
       listState.sort = { key: preset.key, dir: preset.dir };
