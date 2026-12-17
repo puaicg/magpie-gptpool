@@ -15,10 +15,12 @@ const showHelp = () => {
   --dry-run                            只检查 TXT 格式（不登录）
   --skip-invalid                       跳过格式错误行，仅导入有效账号
   --mode pool                          仅支持独立 HTTP Token 号池（默认）
+  --group normal|burner                这批账号归类：普通号 / 一次性号（默认 burner）
   --i-own-these-accounts               确认账号归属/管理权
   --help                               查看帮助
 
 TXT 格式：邮箱----密码----Base32 TOTP密钥[----邮箱链接/Token][----RefreshToken]；没有 2FA 可仅填邮箱----密码。
+JSON/JSONL：每行一个对象，字段 email/password/2fa/access_token/refresh_token/chatgpt_account_id。
 注：本版本沿用 DSH 后台 HTTP 密码 + TOTP 授权，不打开登录浏览器；额外上游验证可能导致该账号授权失败。
 `);
 };
@@ -31,6 +33,7 @@ else {
     const result = await runBatch({
       file,
       mode: get("--mode") || "pool",
+      group: get("--group") || "burner",
       proxy: get("--proxy") || "",
       skipInvalid: args.includes("--skip-invalid"),
       dryRun: args.includes("--dry-run"),

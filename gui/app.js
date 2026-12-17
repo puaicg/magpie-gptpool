@@ -30,7 +30,7 @@
   // 唯一数据源：/api/stats 一份快照驱动整页（统计卡、趋势、失败原因、账号表）。
   let snapshot = null;
   // 列表的筛选 / 分组 / 排序。只存在内存里：页面是沙箱页，不写任何持久存储。
-  let listState = { query: "", group: "status", sort: { key: "", dir: 1 } };
+  let listState = { query: "", group: "status", type: "", sort: { key: "", dir: 1 } };
   // 表格多选：选中的是界面 id（HMAC 后的），不是邮箱。
   const selectedIds = new Set();
   const collapsedGroups = new Set();
@@ -408,6 +408,7 @@
         mode: "pool",
         consent: true,
         skipInvalid,
+        group: $("importGroup")?.value || "burner",
         proxy: $("proxyInput").value.trim(),
       });
       $("progressBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -745,6 +746,14 @@
     { key: "renew", title: "需续期 / 无 Token", note: "Token 过期或缺失" },
     { key: "dead", title: "已失效", note: "不再派活；确认不要了可以整组删掉" },
   ];
+  const GROUP_LABELS = { normal: "普通号", burner: "一次性号" };
+  const POOL_TYPE_GROUPS = [
+    { key: "type:normal", type: "normal", title: "普通号", note: "正规邮箱 / 已完成邮箱验证；不参与失败兜底，批量删除默认跳过" },
+    { key: "type:burner", type: "burner", title: "一次性号", note: "批量导入的消耗号" },
+  ];
+  function accountGroupOf(account) {
+    return account?.group === "normal" ? "normal" : "burner";
+  }
   function poolGroupKey(account) {
     const status = account.quotaStatus;
     if (status === "dead") return "dead";
@@ -753,6 +762,9 @@
     if (status === "error") return "error";
     if (status === "unchecked") return "unchecked";
     return "renew";
+  }
+  function rowGroupKey(account) {
+    return listState.group === "type" ? "type:" + accountGroupOf(account) : poolGroupKey(account);
   }
   function quotaNum(account) {
     return typeof account.imageQuota === "number" ? account.imageQuota : -1;
@@ -792,11 +804,14 @@
   }
   function visibleAccounts(accounts) {
     const q = listState.query.trim().toLowerCase();
+    const typed = listState.type
+      ? accounts.filter((a) => accountGroupOf(a) === listState.type)
+      : accounts;
     const rows = q
-      ? accounts.filter((a) =>
+      ? typed.filter((a) =>
         String(a.slotLabel || "").toLowerCase().includes(q) ||
         String(a.slotTag || "").toLowerCase().includes(q))
-      : accounts.slice();
+      : typed.slice();
     return sortedForStats(rows);
   }
   function markSortHeaders() {
@@ -936,6 +951,12 @@
     for (const tier of ["S", "A", "B", "C"]) {
       $(`policyWeight${tier}`).value = weights[tier] === undefined ? "" : String(weights[tier]);
     }
+    const groupPolicy = policy.groupPolicy || {};
+    $("policyNormalWeight").value = String(
+      groupPolicy.normalWeightMul === undefined ? 1 : groupPolicy.normalWeightMul,
+    );
+    $("policyProtectFallback").checked = groupPolicy.protectNormalFromFallback !== false;
+    $("policyProtectDelete").checked = groupPolicy.protectNormalFromBatchDelete !== false;
     $("policyInflight").value = String(
       policy.perAccountImageInflight === undefined ? 1 : policy.perAccountImageInflight,
     );
@@ -972,6 +993,7 @@
     const locked = policyState.source === "env";
     for (const id of [
       "policyTierAuto", "policyEwma", "policyLatency", "policyHang", "policyInflight", "policySave",
+      "policyNormalWeight", "policyProtectFallback", "policyProtectDelete",
       "policySweepEnabled", "policySweepInterval", "policySweepLimit", "policySweepAuthLimit",
       "policySweepAuthMode", "policySweepAutoScale", "policySweepMaxLimit",
       "policySweepDeadRetryHours", "sweepSave", "sweepApplyRecommend",
@@ -1106,6 +1128,14 @@
     };
     const inflight = Number($("policyInflight").value);
     if (Number.isFinite(inflight)) body.perAccountImageInflight = Math.max(0, Math.min(8, Math.round(inflight)));
+    const normalWeight = Number($("policyNormalWeight").value);
+    body.groupPolicy = {
+      ...(Number.isFinite(normalWeight) && normalWeight > 0
+        ? { normalWeightMul: Math.max(0.05, Math.min(5, normalWeight)) }
+        : {}),
+      protectNormalFromFallback: $("policyProtectFallback").checked,
+      protectNormalFromBatchDelete: $("policyProtectDelete").checked,
+    };
     // 策略决定谁领跑；巡检决定多久问一次额度。两者都在 /api/policy 里落盘。
     body.rotation = {
       strategy: $("policyStrategy").value,
@@ -1161,6 +1191,22 @@
       $("poolBatchStatus").textContent = tier === "auto"
         ? `已把 ${result.updated} 个号改回自动分级`
         : `已把 ${result.updated} 个号设为 ${tier} 级`;
+      await refreshData({ quiet: true });
+    } catch (error) {
+      $("poolBatchStatus").textContent = error.message || "设置失败";
+    }
+  }
+
+  /** 批量设分组：normal（普通号）/ burner（一次性号）。 */
+  async function setBatchGroup(group) {
+    const ids = [...selectedIds];
+    if (!ids.length) {
+      $("poolBatchStatus").textContent = "先勾选账号再设类型";
+      return;
+    }
+    try {
+      const result = await api("accounts/group", { ids, group });
+      $("poolBatchStatus").textContent = `已把 ${result.updated} 个号设为${group === "normal" ? "普通号" : "一次性号"}`;
       await refreshData({ quiet: true });
     } catch (error) {
       $("poolBatchStatus").textContent = error.message || "设置失败";
@@ -1608,6 +1654,13 @@
     const name = el("span", "acct-name", account.slotLabel || account.email);
     name.title = account.slotTag || account.email || "";
     nameTd.append(name);
+    const groupKey = accountGroupOf(account);
+    const groupPill = el("span", "pill " + (groupKey === "normal" ? "plan" : "neutral"),
+      GROUP_LABELS[groupKey]);
+    groupPill.title = groupKey === "normal"
+      ? "普通号：正规邮箱/已完成邮箱验证；不参与失败兜底，批量删除默认跳过"
+      : "一次性号：批量导入的消耗号";
+    nameTd.append(groupPill);
     // 导入日期 / 批次：不影响状态，但排查「为什么这批号都在失败」时是第一条线索。
     const batchNote = batchNoteText(account);
     if (batchNote.text) {
@@ -1796,7 +1849,8 @@
     if (info) {
       const parts = [];
       if (accounts.length && rows.length !== accounts.length) parts.push(`筛选出 ${rows.length} / ${accounts.length} 个`);
-      const collapsed = POOL_GROUPS.filter((g) => collapsedGroups.has(g.key)).length;
+      const groupDefs = listState.group === "type" ? POOL_TYPE_GROUPS : POOL_GROUPS;
+      const collapsed = groupDefs.filter((g) => collapsedGroups.has(g.key)).length;
       if (listState.group !== "none" && collapsed) parts.push(`已折叠 ${collapsed} 组`);
       info.textContent = parts.join(" · ");
     }
@@ -1819,6 +1873,20 @@
     const nodes = [];
     if (listState.group === "none") {
       for (const account of rows) nodes.push(accountRow(account));
+    } else if (listState.group === "type") {
+      const buckets = new Map(POOL_TYPE_GROUPS.map((g) => [g.key, []]));
+      for (const account of rows) buckets.get("type:" + accountGroupOf(account)).push(account);
+      for (const group of POOL_TYPE_GROUPS) {
+        const items = buckets.get(group.key);
+        if (!items.length) continue;
+        nodes.push(groupHeaderRow(group, items));
+        const collapsed = collapsedGroups.has(group.key);
+        for (const account of items) {
+          const tr = accountRow(account);
+          if (collapsed) tr.hidden = true;
+          nodes.push(tr);
+        }
+      }
     } else {
       const buckets = new Map(POOL_GROUPS.map((g) => [g.key, []]));
       for (const account of rows) buckets.get(poolGroupKey(account)).push(account);
@@ -1908,7 +1976,7 @@
     const n = selectedIds.size;
     const hidden = listState.group === "none"
       ? 0
-      : accountsOf().filter((a) => a.id && selectedIds.has(a.id) && collapsedGroups.has(poolGroupKey(a))).length;
+      : accountsOf().filter((a) => a.id && selectedIds.has(a.id) && collapsedGroups.has(rowGroupKey(a))).length;
     const label = `已选 ${n} 个` + (hidden ? `（其中 ${hidden} 个在折叠分组内）` : "");
     if ($("poolBatchCount")) $("poolBatchCount").textContent = label;
     const ids = visibleIds();
@@ -2183,17 +2251,23 @@
     if (!sure) return;
     setPoolBusyState(true);
     let done = 0;
+    let skipped = 0;
     await withOp("poolBatchRemove", "删除中…", async (progress) => {
       try {
         for (const chunk of chunksOf(ids)) {
           progress({ label: "正在删除账号…", done, total: n });
           const res = await api("remove", { ids: chunk });
-          done += Number(res?.count || chunk.length);
+          done += Number(res?.count || 0);
+          skipped += Number(res?.skippedNormal || 0);
+          const skippedSet = new Set(Array.isArray(res?.skippedIds) ? res.skippedIds : []);
           // 删掉一块就从选择集里摘掉，万一中途失败，剩下的还能直接重试。
-          for (const id of chunk) selectedIds.delete(id);
+          // 被保护的普通号仍留在选择集里，方便用户看到哪些没删。
+          for (const id of chunk) if (!skippedSet.has(id)) selectedIds.delete(id);
           progress({ label: "正在删除账号…", done, total: n });
         }
-        notice(`已删除 ${done} 个账号`);
+        notice(skipped
+          ? `已删除 ${done} 个账号，跳过 ${skipped} 个普通号（受保护；单个移除或关闭保护后可删）`
+          : `已删除 ${done} 个账号`);
       } catch (err) {
         notice(`删除中断（已删除 ${done} / ${n}）：${err.message}`, true);
       } finally {
@@ -3512,6 +3586,8 @@
     $("sweepApplyRecommend")?.addEventListener("click", applySweepRecommend);
     document.querySelectorAll(".batch-tier").forEach((button) =>
       button.addEventListener("click", () => { void setBatchTier(button.dataset.tier); }));
+    document.querySelectorAll(".batch-group").forEach((button) =>
+      button.addEventListener("click", () => { void setBatchGroup(button.dataset.group); }));
 
     // 运行面板：刷新 = 重新拉一次全量快照；实时开关只控制增量轮询。
     $("liveRefresh")?.addEventListener("click", () => { void startLive(); });
@@ -3607,6 +3683,7 @@
       try {
         const res = await api("oauth/start", {
           open: true,
+          group: $("importGroup")?.value || "burner",
           proxy: $("proxyInput").value.trim(),
         });
         oauthId = res.id || "";
@@ -3752,8 +3829,17 @@
       }, 120);
     });
     $("poolGroupSelect")?.addEventListener("change", (event) => {
-      listState.group = event.target.value === "none" ? "none" : "status";
+      listState.group = event.target.value === "none"
+        ? "none"
+        : event.target.value === "type" ? "type" : "status";
       collapsedGroups.clear();
+      renderTable();
+      renderBatchBar();
+    });
+    $("poolTypeFilter")?.addEventListener("change", (event) => {
+      listState.type = event.target.value === "normal" || event.target.value === "burner"
+        ? event.target.value
+        : "";
       renderTable();
       renderBatchBar();
     });

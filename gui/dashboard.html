@@ -136,7 +136,15 @@
           <label class="filter-field">分组
             <select id="poolGroupSelect">
               <option value="status">按状态分组</option>
+              <option value="type">按账号类型分组</option>
               <option value="none">不分组</option>
+            </select>
+          </label>
+          <label class="filter-field">类型
+            <select id="poolTypeFilter">
+              <option value="">全部类型</option>
+              <option value="normal">普通号</option>
+              <option value="burner">一次性号</option>
             </select>
           </label>
           <label class="filter-field">排序
@@ -162,6 +170,11 @@
             <button type="button" class="btn quiet small batch-tier" data-tier="B">B</button>
             <button type="button" class="btn quiet small batch-tier" data-tier="C">C</button>
             <button type="button" class="btn quiet small batch-tier" data-tier="auto">自动</button>
+          </span>
+          <span class="batch-split" role="group" aria-label="批量设账号类型">
+            <span class="muted tiny">类型</span>
+            <button type="button" class="btn quiet small batch-group" data-group="normal">普通号</button>
+            <button type="button" class="btn quiet small batch-group" data-group="burner">一次性号</button>
           </span>
           <button id="poolBatchRemove" type="button" class="btn danger small">批量删除</button>
           <button id="poolBatchClear" type="button" class="btn secondary small">取消选择</button>
@@ -481,6 +494,11 @@
             </label>
             <label class="inline-check"><input type="checkbox" id="policyRespectPreferred"> <span>首选号可领跑</span></label>
           </div>
+          <div class="settings-row policy-flags">
+            <label class="filter-field">普通号权重倍率 <input id="policyNormalWeight" type="number" step="0.05" min="0.05" max="5" class="num-input" title="普通号在混合轮换中的权重倍率；1 = 与一次性号同权"></label>
+            <label class="inline-check"><input type="checkbox" id="policyProtectFallback"> <span>普通号不参与失败兜底</span></label>
+            <label class="inline-check"><input type="checkbox" id="policyProtectDelete"> <span>批量删除默认跳过普通号</span></label>
+          </div>
           <div class="settings-row">
             <label class="filter-field">S <input id="policyWeightS" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
             <label class="filter-field">A <input id="policyWeightA" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
@@ -517,6 +535,7 @@
             <div><span class="fmt-tag">格式 1 标准三字段</span><code>邮箱----密码----2FA密钥</code> <span class="muted">（自动后台 HTTP OAuth + TOTP 换取 Token 入池；写成 <code>邮箱--密码--2FA</code> 也认）</span></div>
             <div><span class="fmt-tag">格式 2 带邮箱链接</span><code>邮箱----密码----2FA密钥----https://mail.xxx.store/...</code> <span class="muted">（自动识别前三项登录，不主动请求链接）</span></div>
             <div><span class="fmt-tag">格式 3/4 带 Token</span><code>邮箱----密码----2FA密钥----eyJhbGci...</code> <span class="muted">（也兼容 5 段结尾附 refresh_token，优先复用、过期自动重登）</span></div>
+            <div><span class="fmt-tag">卡密 JSON / JSONL</span><code>{"email":"...","password":"...","2fa":"...","access_token":"eyJ...","refresh_token":"rt...","chatgpt_account_id":"..."}</code> <span class="muted">（每行一个对象，直接粘贴即可；自动识别 AT/RT 与 chatgpt_account_id）</span></div>
           </div>
         </div>
 
@@ -567,6 +586,12 @@
         </div>
 
         <div class="options-panel">
+          <label class="filter-field">这批账号归类
+            <select id="importGroup" class="num-input" title="普通号：正规邮箱/已完成邮箱验证，受保护；一次性号：批量消耗号">
+              <option value="burner">一次性号（默认）</option>
+              <option value="normal">普通号（正规邮箱/已验证）</option>
+            </select>
+          </label>
           <label class="proxy-label" for="proxyInput">
             <span>HTTP(S) 代理（可选）</span>
             <input id="proxyInput" type="url" spellcheck="false" autocomplete="off" placeholder="例如 http://127.0.0.1:7890（留空时自动检测常见本地代理或直连）">

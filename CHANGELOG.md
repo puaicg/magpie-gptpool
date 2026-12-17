@@ -4,6 +4,34 @@
 新功能与修复进 patch。每个版本打 `v<version>` tag，Magpie 里看的是 commit，界面页脚和
 `/api/health` 里的 `version` 才是这个号。
 
+## [0.12.13] - 2026-12-17
+
+**给号池加了「普通号」这一档：可以单独分组、单独调权重、默认不会被批量删和失败兜底。**
+
+### 新增
+
+- **账号分组**：每个账号多了 `group` 字段，取值 `burner`（一次性号，默认）/ `normal`（普通号，正规邮箱注册且验证过的免费号）。历史账号读出时一律补成 `burner`，行为与旧版逐位一致。分组**只能人工标注** —— 系统判断不了「邮箱正不正规、验证过没有」，所以导入时选组、面板里可批量改。
+- **导入选组**：面板导入区新增分组下拉（默认一次性号），命令行加 `--group normal|burner`；OAuth 浏览器登录同样按所选分组入库。分组只在首次写入时固定，重新导入不会把普通号降级。
+- **卡密 JSON / JSONL 导入**：`parseAccounts` 现在认单个 JSON 对象、数组、JSONL，字段 `email` / `password` / `2fa` / `access_token` / `refresh_token` / `chatgpt_account_id`。带 `access_token` 的记录直接走 `token_reused` 入池，不必先转成五列 TXT。
+- **`chatgpt_account_id` 落库并接入 Codex 链路**：`pool-vault` 持久化 `chatgptAccountId`，`getAccountID` / `isWebOnlyToken` / `isCodexToken` / `verifyAccessToken` / 文本链路 / 模型发现 / 续期都接受 accountId 兜底。修的是实测发现的坑：卖家卡密的 AT 是 JWT 但 payload 里没有 `chatgpt_account_id`，旧代码会把这种号误判成 web-only，文本请求全被绕去网页 worker。
+- **分组调度策略**（`settings.json` 的 `poolPolicy.groupPolicy`，默认值即「保护普通号」）：
+
+  | 键 | 默认 | 说明 |
+  | --- | --- | --- |
+  | `normalWeightMul` | `1` | 普通号的权重倍率，只乘普通号 |
+  | `protectNormalFromFallback` | `true` | 普通号不进失败兜底序列（可用号里照常参与加权轮换） |
+  | `protectNormalFromBatchDelete` | `true` | 批量删除默认跳过普通号（单条移除不受影响，`force: true` 可强删） |
+
+  环境变量可紧急覆盖：`MAGPIE_GPTFREE_POLICY_NORMAL_WEIGHT_MUL`、`MAGPIE_GPTFREE_POLICY_PROTECT_NORMAL_FALLBACK`、`MAGPIE_GPTFREE_POLICY_PROTECT_NORMAL_DELETE`。设置页三项都可见、可改，被环境变量锁定时显示锁定标记。
+- **面板**：分组下拉新增「按账号类型分组」，列表新增类型筛选（全部 / 普通号 / 一次性号）；账号名后带分组 pill；批量栏新增「设为普通号 / 设为一次性号」（`POST /api/accounts/group`）；批量删除会提示「跳过 N 个普通号」，被跳过的仍留在选择集里。
+- **`lib/account-group.mjs`**：分组归一化与标签的单一来源；`setPoolGroups(emails, group)` 批量改组。
+
+### 说明
+
+- 普通号是**混合轮换**而不是独立队列：可用号里和一次性号一起按权重排，保护体现在「权重可调 + 不做失败兜底 + 不被批量删」。
+- 正常使用不需要邮箱接码：卡密的 AT/RT 足够跑通生图、文本、续期；只有 RT 失效且上游返回 401 需要重新授权时才涉及邮箱验证码。
+- 新增 `test/account-group.test.mjs`（9 个用例），覆盖分组归一化、卡密 JSON/JSONL 解析、vault 分组默认与保留、`runBatch` 透传、groupPolicy 归一化、权重倍率只作用于普通号、普通号排除失败兜底、`isWebOnlyToken(token, accountId)`、批量删除保护。
+
 ## [0.12.12] - 2026-11-30
 
 ### 变更
