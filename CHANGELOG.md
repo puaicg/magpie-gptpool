@@ -4,6 +4,25 @@
 新功能与修复进 patch。每个版本打 `v<version>` tag，Magpie 里看的是 commit，界面页脚和
 `/api/health` 里的 `version` 才是这个号。
 
+## [0.12.16] - 2026-12-17
+
+**导入兼容第三方工具导出：Sub2API 整包、CPA/Codex 导出 JSON，以及「链接在前、2FA 在后」的 TXT 行。**
+
+### 新增
+
+- **Sub2API 导出 JSON**：`{ "accounts": [{ "name", "platform", "credentials": { "access_token", "refresh_token", "chatgpt_account_id", "email" }, "extra": { "email" } }] }` 整包直接导。自动展开 `accounts` 数组与 `credentials` 包装，`email` 可来自 `credentials.email` / `name` / `extra.email`，跳过非 `openai` 平台的账号；带 `credentials` 包装的单条对象同样展开（`lib/credentials.mjs` 新增 `expandAccountObjects`）。
+- **CPA / Codex 导出 JSON**：`account_id` 等同 `chatgpt_account_id`（此前只认 `chatgpt_account_id` / `chatgptAccountId`，会丢掉 ID 被误判 web-only）；`totpSecret` / `totp_secret` 等同 `2fa`。
+- **TXT 兼容卖家顺序「邮箱----密码----邮箱链接----2FA密钥」**：第三列是 http(s) 链接、第四列是合法 2FA 密钥时自动对调；文档顺序「邮箱----密码----2FA密钥----邮箱链接」保持可用。
+
+### 文档与元数据
+
+- **README 优化**：顶部 30 多行的「和上游相比改了什么」大表收进 `<details>` 折叠块；徽章下新增**目录**（按安装 / 导入 / 各面板 / 调度 / FAQ 分组跳转）与**关键词行**；补充 Sub2API / CPA / Codex 与卖家顺序 TXT 的导入说明。
+- **package.json 关键词扩充**：`description` 补上分组与导入格式；`keywords` 从 10 个扩到 26 个（新增 `gptfree` / `gptfree-pool` / `chatgpt-pool` / `chatgpt-account-pool` / `openai` / `codex` / `account-manager` / `round-robin` / `load-balancing` / `rate-limit` / `gpt-image-2.6` / `2fa` / `oauth` / `refresh-token` / `sub2api` / `cpa`）。
+
+### 测试
+
+`test/account-group.test.mjs` 加 3 例：Sub2API 整包（含跳过非 openai 平台、多账号、`name` 兜底邮箱）、CPA/Codex 导出（`account_id` / `totpSecret`）、TXT 两种列顺序。全量 329 例通过。
+
 ## [0.12.15] - 2026-12-17
 
 **导入分组改成「自动识别 + 显眼单选」，修线上普通号仍被识别成一次性号。**

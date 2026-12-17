@@ -69,6 +69,90 @@ test("parseAccounts accepts seller card JSON/JSONL with 2fa, AT, RT and chatgpt_
   assert.equal(multi.duplicates, 0);
 });
 
+test("parseAccounts accepts Sub2API export JSON with wrapped credentials and extra.email", () => {
+  const at = futureJwt();
+  const exportJson = {
+    exported_at: "2026-12-16T13:42:57+08:00",
+    proxies: [],
+    accounts: [
+      {
+        name: "Buyer@Outlook.com",
+        platform: "openai",
+        type: "oauth",
+        credentials: {
+          access_token: at,
+          refresh_token: "rt.1.sub2",
+          chatgpt_account_id: "485ccbc3-d1c0-4686-9eaf-c9a2dcee809c",
+          email: "buyer@outlook.com",
+          plan_type: "free",
+        },
+        extra: { email: "buyer@outlook.com", name: "buyer@outlook.com", source: "codex_cpa_json" },
+      },
+      // 非 OpenAI 平台应被跳过，不产生错误也不计入账号。
+      { name: "other@example.com", platform: "claude", credentials: { access_token: at } },
+      // 第二条 OpenAI 账号，email 只出现在 name 上。
+      {
+        name: "second@outlook.com",
+        platform: "openai",
+        credentials: { access_token: at, refresh_token: "rt.1.sub2b", chatgpt_account_id: "acct-2" },
+      },
+    ],
+  };
+  const parsed = parseAccounts(JSON.stringify(exportJson));
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.accounts.length, 2);
+  const first = parsed.accounts.find((a) => a.email === "buyer@outlook.com");
+  assert.equal(first.kind, "access_token");
+  assert.equal(first.refreshToken, "rt.1.sub2");
+  assert.equal(first.chatgptAccountId, "485ccbc3-d1c0-4686-9eaf-c9a2dcee809c");
+  assert.equal(first.verifiedHint, true);
+  const second = parsed.accounts.find((a) => a.email === "second@outlook.com");
+  assert.equal(second.chatgptAccountId, "acct-2");
+});
+
+test("parseAccounts accepts CPA/Codex export JSON with account_id and totpSecret", () => {
+  const at = futureJwt();
+  const codex = {
+    access_token: at,
+    account_id: "485ccbc3-d1c0-4686-9eaf-c9a2dcee809c",
+    email: "buyer@outlook.com",
+    password: "p#1",
+    refresh_token: "rt.1.codex",
+    totpSecret: seed,
+    mfaEnabled: true,
+    type: "codex",
+  };
+  const parsed = parseAccounts(JSON.stringify(codex));
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.accounts.length, 1);
+  const a = parsed.accounts[0];
+  assert.equal(a.email, "buyer@outlook.com");
+  assert.equal(a.password, "p#1");
+  assert.equal(a.totp, seed);
+  assert.equal(a.refreshToken, "rt.1.codex");
+  assert.equal(a.chatgptAccountId, "485ccbc3-d1c0-4686-9eaf-c9a2dcee809c");
+  assert.equal(a.verifiedHint, true);
+});
+
+test("parseAccounts accepts TXT lines with the mail link before the 2FA seed", () => {
+  const link = "https://remail.best/pickup?email=buyer%40outlook.com&token=st_abc";
+  // 卖家常见顺序：邮箱----密码----邮箱链接----2FA密钥
+  const sellerOrder = `buyer@outlook.com----p#1----${link}----${seed}`;
+  const parsed = parseAccounts(sellerOrder);
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.accounts.length, 1);
+  assert.equal(parsed.accounts[0].kind, "mail_link");
+  assert.equal(parsed.accounts[0].totp, seed);
+  assert.equal(parsed.accounts[0].mailUrl, link);
+
+  // 文档顺序：邮箱----密码----2FA密钥----邮箱链接，仍然可用。
+  const docOrder = `buyer@outlook.com----p#1----${seed}----${link}`;
+  const parsedDoc = parseAccounts(docOrder);
+  assert.equal(parsedDoc.errors.length, 0);
+  assert.equal(parsedDoc.accounts[0].totp, seed);
+  assert.equal(parsedDoc.accounts[0].mailUrl, link);
+});
+
 test("pool vault stores group, defaults legacy rows to burner, preserves group on re-import and supports batch update", async () => {
   const root = await mkdtemp(join(tmpdir(), "gptfree-group-vault-"));
   try {
