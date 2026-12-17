@@ -89,8 +89,13 @@ test("pool vault stores group, defaults legacy rows to burner, preserves group o
     rows = await listPool({ root });
     assert.equal(rows.find((r) => r.email === "burner@example.com").group, "burner");
 
+    // 重新导入时选了普通号：一次性号可以升级成普通号（0.12.13 初版这里升不了）。
+    await upsertPool({ email: "burner@example.com", password: "p", totp: seed, accessToken: at, group: "normal" }, { root });
+    rows = await listPool({ root });
+    assert.equal(rows.find((r) => r.email === "burner@example.com").group, "normal");
+
     const changed = await setPoolGroups(["burner@example.com"], "normal", { root });
-    assert.equal(changed.updated, 1);
+    assert.equal(changed.updated, 0); // 已经是普通号，不重复计数
     rows = await listPool({ root });
     assert.equal(rows.find((r) => r.email === "burner@example.com").group, "normal");
 
@@ -124,11 +129,71 @@ test("runBatch passes group and chatgptAccountId into the saved record", async (
   assert.equal(stored[0].chatgptAccountId, "acct-x");
 });
 
+test("import refreshes the token once right after a reused-AT account is saved", async () => {
+  const at = futureJwt();
+  const content = JSON.stringify({
+    email: "buyer@outlook.com", password: "p", "2fa": seed,
+    access_token: at, refresh_token: "rt-old", chatgpt_account_id: "acct-x",
+  });
+  const stored = [];
+  const refreshedWith = [];
+  const quotaSaw = [];
+  const progress = [];
+  const result = await runBatch({
+    file: "virtual.jsonl", read: async () => content, consent: true,
+    login: () => { throw new Error("should reuse token"); },
+    verifyToken: async () => ({ accepted: true }),
+    savePool: async (record) => { stored.push(record); },
+    checkQuota: async (record) => { quotaSaw.push(record.accessToken); },
+    refresh: async (record) => {
+      refreshedWith.push(record.refreshToken);
+      return { ...record, accessToken: "at-new", refreshToken: "rt-new" };
+    },
+    onProgress: (event) => progress.push(event.state),
+  });
+  assert.equal(result.added, 1);
+  assert.equal(result.refreshed, 1);
+  assert.deepEqual(refreshedWith, ["rt-old"]);
+  // 额度探测用的是续期后的新 AT。
+  assert.deepEqual(quotaSaw, ["at-new"]);
+  assert(progress.includes("token_reused"));
+  assert(progress.includes("token_refreshed"));
+
+  // refresh 失败不影响导入：原 AT 仍然入池，quota 探测照常跑。
+  const failedRefresh = await runBatch({
+    file: "virtual.jsonl", read: async () => content, consent: true,
+    login: () => { throw new Error("should reuse token"); },
+    verifyToken: async () => ({ accepted: true }),
+    savePool: async (record) => { stored.push(record); },
+    checkQuota: async (record) => { quotaSaw.push(record.accessToken); },
+    refresh: async () => { throw new Error("invalid_grant"); },
+  });
+  assert.equal(failedRefresh.added, 1);
+  assert.equal(failedRefresh.refreshed, 0);
+  assert.equal(quotaSaw.at(-1), at);
+
+  // 关掉 refreshOnImport 就不再刷新。
+  let called = 0;
+  const off = await runBatch({
+    file: "virtual.jsonl", read: async () => content, consent: true,
+    refreshOnImport: false,
+    login: () => { throw new Error("should reuse token"); },
+    verifyToken: async () => ({ accepted: true }),
+    savePool: async () => {},
+    checkQuota: null,
+    refresh: async () => { called += 1; return null; },
+  });
+  assert.equal(off.added, 1);
+  assert.equal(off.refreshed, 0);
+  assert.equal(called, 0);
+});
+
 test("group policy defaults keep legacy behavior and normalizes overrides", () => {
   const def = normalizePoolPolicy({});
   assert.equal(def.groupPolicy.normalWeightMul, 1);
   assert.equal(def.groupPolicy.protectNormalFromFallback, true);
   assert.equal(def.groupPolicy.protectNormalFromBatchDelete, true);
+  assert.equal(def.refreshOnImport, true);
   const custom = normalizePoolPolicy({
     groupPolicy: { normalWeightMul: 99, protectNormalFromFallback: false, protectNormalFromBatchDelete: false },
   });
@@ -182,6 +247,71 @@ test("chatgpt_account_id from the card makes a token count as a Codex token", ()
   assert.equal(isWebOnlyToken(token, "172dbf51-dbdc-4bd4-8c17-3f8aca99a551"), false);
 });
 
+test("summarizePoolStats reports per-group counters matching the global shape", async () => {
+  const { summarizePoolStats } = await import("../lib/pool-stats.mjs");
+  const at = futureJwt();
+  const rows = [
+    { email: "n1@outlook.com", password: "p", totp: seed, accessToken: at, group: "normal", imageQuota: 25, planType: "free" },
+    { email: "n2@outlook.com", password: "p", totp: seed, accessToken: at, group: "normal", imageQuota: 0, planType: "free" },
+    { email: "b1@outlook.com", password: "p", totp: seed, accessToken: at, imageQuota: 10, planType: "free" },
+  ];
+  const stats = { accounts: {} };
+  stats.accounts[accountSlotTag("n1@outlook.com")] = {
+    imageQuota: 25, quotaCheckedAt: new Date().toISOString(), successCalls: 3, failCalls: 1,
+  };
+  stats.accounts[accountSlotTag("n2@outlook.com")] = {
+    imageQuota: 0, quotaCheckedAt: new Date().toISOString(), limitedAt: new Date().toISOString(),
+  };
+  stats.accounts[accountSlotTag("b1@outlook.com")] = {
+    imageQuota: 10, quotaCheckedAt: new Date().toISOString(), successCalls: 2, failCalls: 4,
+  };
+  const snap = summarizePoolStats(rows, stats, { nowMs: Date.now() });
+  assert.equal(snap.groups.normal.total, 2);
+  assert.equal(snap.groups.normal.active, 1);
+  assert.equal(snap.groups.normal.limited, 1);
+  assert.equal(snap.groups.normal.totalQuota, 25);
+  assert.equal(snap.groups.normal.totalSuccess, 3);
+  assert.equal(snap.groups.normal.totalFail, 1);
+  assert.equal(snap.groups.burner.total, 1);
+  assert.equal(snap.groups.burner.active, 1);
+  assert.equal(snap.groups.burner.totalQuota, 10);
+  assert.equal(snap.groups.burner.totalFail, 4);
+  // 两组加起来必须等于全局，不然总览切分组数字会对不上。
+  assert.equal(snap.groups.normal.total + snap.groups.burner.total, snap.quotaStats.total);
+  assert.equal(snap.groups.normal.totalQuota + snap.groups.burner.totalQuota, snap.quotaStats.totalQuota);
+});
+
+test("native Providers import forwards the selected group to the batch", async () => {
+  const { nativeImportMethod } = await import("../lib/provider-native-signin.mjs");
+  const calls = [];
+  const method = nativeImportMethod({
+    picker: async () => "/tmp/accounts.txt",
+    server: async () => ({
+      startNativeImport: async (file, options) => {
+        calls.push({ file, options });
+        return { cancel() {}, first: Promise.resolve({ ok: true }) };
+      },
+    }),
+    group: "normal",
+  });
+  const result = await method.authorize({});
+  assert.equal(typeof result.callback, "function");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.group, "normal");
+
+  const override = nativeImportMethod({
+    picker: async () => "/tmp/accounts.txt",
+    server: async () => ({
+      startNativeImport: async (file, options) => {
+        calls.push({ file, options });
+        return { cancel() {}, first: Promise.resolve({ ok: true }) };
+      },
+    }),
+  });
+  await override.authorize({ group: "normal" });
+  assert.equal(calls[1].options.group, "normal");
+});
+
 test("GUI batch delete skips normal accounts unless forced, and batch group endpoint updates them", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gptfree-group-gui-"));
   const prevHome = process.env.MAGPIE_GPTFREE_HOME;
@@ -217,6 +347,11 @@ test("GUI batch delete skips normal accounts unless forced, and batch group endp
     const stats = await call("stats");
     const byGroup = new Map(stats.json.accounts.map((a) => [a.group, a]));
     assert.equal(byGroup.get("normal").slotLabel.startsWith("no***"), true);
+    // 总览分组切换用的分组统计与权重合计要一起下发。
+    assert.equal(stats.json.groups.normal.total, 1);
+    assert.equal(stats.json.groups.burner.total, 1);
+    assert.equal(typeof stats.json.groupWeights.normal, "number");
+    assert.equal(typeof stats.json.groupWeights.burner, "number");
 
     const groupRes = await call("accounts/group", { ids: [byGroup.get("burner").id], group: "normal" });
     assert.equal(groupRes.status, 200);

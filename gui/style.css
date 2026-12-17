@@ -590,3 +590,18 @@ footer { text-align: center; margin-top: 18px; color: var(--muted); font-size: 1
 .log-details-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px }
 .log-details .table-wrap { background: var(--card) }
 .warn-text { color: var(--warn) !important }
+
+/* ---------- 总览：账号分组切换（全部 / 普通号 / 一次性号） ---------- */
+.group-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px }
+.group-chip {
+  display: inline-flex; align-items: baseline; gap: 8px; padding: 7px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card);
+  color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; text-align: left;
+  transition: border-color .15s ease, background .15s ease;
+}
+.group-chip:hover { border-color: var(--accent-line); background: var(--row-hover) }
+.group-chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-weak); color: var(--accent-strong) }
+.group-chip b { font-size: 14px; font-variant-numeric: tabular-nums; font-weight: 740 }
+.group-chip .group-chip-sub { color: var(--muted); font-size: 11px }
+.group-chip[aria-pressed="true"] .group-chip-sub { color: var(--accent) }
+.policy-subhead { font-size: 12px; font-weight: 680; color: var(--muted); align-self: center; margin-right: 2px }

@@ -19,6 +19,7 @@
     authorizing: "正在授权",
     added: "导入成功",
     token_reused: "Token 已验证复用",
+    token_refreshed: "Token 已用 refresh_token 续期",
     token_expired: "Token 过期",
     token_needs_oauth: "需要 OAuth",
     token_unverified: "需要验证",
@@ -360,9 +361,10 @@
         const added = info.result?.added ?? info.added ?? 0;
         const failed = info.result?.failed ?? info.failed ?? 0;
         const skipped = info.result?.invalid ?? 0;
+        const refreshed = info.result?.refreshed ?? 0;
         const providerCount = info.providerCount ?? added;
         if (info.providerConnected === true)
-          notice(`导入完成：本次新增/更新 ${added} 个账号（失败 ${failed}${skipped ? `，已跳过错误行 ${skipped}` : ""}），号池现有 ${providerCount} 个账号（Magpie 里仍是一条供应商记录）`);
+          notice(`导入完成：本次新增/更新 ${added} 个账号（失败 ${failed}${skipped ? `，已跳过错误行 ${skipped}` : ""}${refreshed ? `，Token 已续期 ${refreshed} 个` : ""}），号池现有 ${providerCount} 个账号（Magpie 里仍是一条供应商记录）`);
         else if (info.providerConnected === false)
           notice(info.message || "账号已入池，但连接 Magpie 号池失败；请检查插件状态", true);
         else
@@ -844,6 +846,7 @@
   function renderAll() {
     const accounts = accountsOf();
     $("poolCount").textContent = String(accounts.length);
+    renderGroupChips();
     renderMeta(accounts);
     renderEmptyState(accounts);
     renderCards();
@@ -870,7 +873,7 @@
     const empty = accounts.length === 0;
     $("poolEmpty")?.classList.toggle("hidden", !empty);
     for (const id of [
-      "poolFilterBar", "poolBatchBar", "poolList", "tableHint", "poolBatchHint",
+      "poolGroupChips", "poolFilterBar", "poolBatchBar", "poolList", "tableHint", "poolBatchHint",
       "compositionBar", "recoverableLine", "deadGroups", "poolListHead",
     ]) {
       $(id)?.classList.toggle("hidden", empty);
@@ -957,6 +960,7 @@
     );
     $("policyProtectFallback").checked = groupPolicy.protectNormalFromFallback !== false;
     $("policyProtectDelete").checked = groupPolicy.protectNormalFromBatchDelete !== false;
+    $("policyRefreshOnImport").checked = policy.refreshOnImport !== false;
     $("policyInflight").value = String(
       policy.perAccountImageInflight === undefined ? 1 : policy.perAccountImageInflight,
     );
@@ -988,12 +992,13 @@
       }
     }
     renderPolicyHint();
+    renderGroupWeightPreview();
 
     // 环境变量压着的时候整块置灰：改了不生效比不让改更糟。
     const locked = policyState.source === "env";
     for (const id of [
       "policyTierAuto", "policyEwma", "policyLatency", "policyHang", "policyInflight", "policySave",
-      "policyNormalWeight", "policyProtectFallback", "policyProtectDelete",
+      "policyNormalWeight", "policyProtectFallback", "policyProtectDelete", "policyRefreshOnImport",
       "policySweepEnabled", "policySweepInterval", "policySweepLimit", "policySweepAuthLimit",
       "policySweepAuthMode", "policySweepAutoScale", "policySweepMaxLimit",
       "policySweepDeadRetryHours", "sweepSave", "sweepApplyRecommend",
@@ -1102,6 +1107,39 @@
     notice("已填入推荐上限，点「保存巡检设置」后生效");
   }
 
+  // 分组权重占比预览：把「调倍率会影响多少流量」直接算给用户看，
+  // 不用自己猜 0.5 或 2 意味着什么。
+  function renderGroupWeightPreview() {
+    const host = $("policyGroupHint");
+    if (!host) return;
+    if (!snapshot) { host.textContent = ""; return; }
+    const gw = snapshot?.groupWeights;
+    const normalStats = groupStatsOf("normal");
+    const burnerStats = groupStatsOf("burner");
+    const normalCount = Number(normalStats.total ?? 0);
+    const burnerCount = Number(burnerStats.total ?? 0);
+    if (!normalCount && !burnerCount) { host.textContent = "当前号池还没有账号。"; return; }
+    if (!gw) { host.textContent = ""; return; }
+    const currentRaw = Number(policyState?.policy?.groupPolicy?.normalWeightMul ?? 1);
+    const currentMul = Number.isFinite(currentRaw) && currentRaw > 0 ? currentRaw : 1;
+    const inputRaw = Number($("policyNormalWeight")?.value);
+    const nextMul = Number.isFinite(inputRaw) && inputRaw > 0
+      ? Math.max(0.05, Math.min(5, inputRaw)) : currentMul;
+    // effectiveWeight 已含当前倍率：先除掉得到基准权重，再乘面板上的新倍率。
+    const normalBase = Number(gw.normal || 0) / currentMul;
+    const burnerWeight = Number(gw.burner || 0);
+    const nowTotal = normalBase * currentMul + burnerWeight;
+    const nextTotal = normalBase * nextMul + burnerWeight;
+    const shareNow = nowTotal > 0 ? Math.round((normalBase * currentMul / nowTotal) * 100) : 0;
+    const shareNext = nextTotal > 0 ? Math.round((normalBase * nextMul / nextTotal) * 100) : 0;
+    const delta = nextMul !== currentMul ? ` → 按新倍率约 ${shareNext}%` : "";
+    host.textContent =
+      `当前池：普通号 ${normalCount} 个（可用 ${Number(normalStats.active ?? 0)} · 额度 ${Number(normalStats.totalQuota ?? 0)}）· ` +
+      `一次性号 ${burnerCount} 个（可用 ${Number(burnerStats.active ?? 0)} · 额度 ${Number(burnerStats.totalQuota ?? 0)}）；` +
+      `按可用权重算，普通号当前占 ${shareNow}%${delta}。` +
+      (normalCount === 0 ? " 还没有普通号：先在总览顶部或导入时标注，倍率才会生效。" : "");
+  }
+
   function renderPolicyHint() {
     const chosen = policyFeaturesChosen();
     const hint = $("policyTextHint");
@@ -1136,6 +1174,7 @@
       protectNormalFromFallback: $("policyProtectFallback").checked,
       protectNormalFromBatchDelete: $("policyProtectDelete").checked,
     };
+    body.refreshOnImport = $("policyRefreshOnImport").checked;
     // 策略决定谁领跑；巡检决定多久问一次额度。两者都在 /api/policy 里落盘。
     body.rotation = {
       strategy: $("policyStrategy").value,
@@ -1213,16 +1252,106 @@
     }
   }
 
-  function renderMeta(accounts) {
+  // ---------- 分组视图（总览顶部切换 + 账号列表类型筛选共用 listState.type） ----------
+  // 同一份状态驱动两处：顶部 chip 点一下，卡片 / 构成条 / 可恢复资源 / 账号列表一起切。
+  const EMPTY_GROUP_STATS = () => ({
+    total: 0, active: 0, limited: 0, unchecked: 0, errored: 0, needsRenew: 0,
+    checked: 0, dead: 0, totalQuota: 0, totalSuccess: 0, totalFail: 0, deadBreakdown: {},
+  });
+  function groupStatsOf(type) {
     const qs = snapshot?.quotaStats || {};
+    if (!type) return qs;
+    const g = snapshot?.groups?.[type];
+    if (g) return g;
+    // 旧服务端没下发 groups 时兜底：按账号列表现算，至少不显示全局数字。
+    const fallback = EMPTY_GROUP_STATS();
+    for (const a of accountsOf()) {
+      if (accountGroupOf(a) !== type) continue;
+      fallback.total++;
+      if (a.quotaStatus === "dead") fallback.dead++;
+      else if (a.quotaStatus === "available") {
+        fallback.active++;
+        fallback.totalQuota += Math.max(0, quotaNum(a));
+      } else if (a.quotaStatus === "limited") fallback.limited++;
+      else if (a.quotaStatus === "unchecked") fallback.unchecked++;
+      else if (a.quotaStatus === "error") fallback.errored++;
+      else fallback.needsRenew++;
+      if (typeof a.imageQuota === "number") fallback.checked++;
+      fallback.totalSuccess += Number(a.successCalls || 0);
+      fallback.totalFail += Number(a.failCalls || 0);
+    }
+    return fallback;
+  }
+  function setTypeFilter(type) {
+    listState.type = type === "normal" || type === "burner" ? type : "";
+    const select = $("poolTypeFilter");
+    if (select) select.value = listState.type;
+    renderGroupChips();
+    renderMeta(accountsOf());
+    renderCards();
+    renderComposition();
+    renderRecoverable();
+    renderHint();
+    renderDeadGroups();
+    renderTable();
+    renderBatchBar();
+  }
+  function renderGroupChips() {
+    const host = $("poolGroupChips");
+    if (!host) return;
+    const accounts = accountsOf();
+    const qs = snapshot?.quotaStats || {};
+    const normal = groupStatsOf("normal");
+    const burner = groupStatsOf("burner");
+    const chips = [
+      { type: "", label: "全部", stats: qs, total: Number(qs.total ?? accounts.length ?? 0) },
+      { type: "normal", label: "普通号", stats: normal, total: Number(normal.total ?? 0) },
+      { type: "burner", label: "一次性号", stats: burner, total: Number(burner.total ?? 0) },
+    ];
+    host.replaceChildren();
+    for (const chip of chips) {
+      const btn = el("button", "group-chip");
+      btn.type = "button";
+      btn.dataset.type = chip.type;
+      btn.setAttribute("aria-pressed", listState.type === chip.type ? "true" : "false");
+      btn.title = chip.type === "normal"
+        ? "普通号：正规邮箱/已完成邮箱验证；不参与失败兜底，批量删除默认跳过。点击只看这一组"
+        : chip.type === "burner"
+          ? "一次性号：批量导入的消耗号。点击只看这一组"
+          : "查看全部账号（清除分组筛选）";
+      btn.append(el("span", "", chip.label), el("b", "", String(chip.total)));
+      const sub = chip.total > 0
+        ? `可用 ${Number(chip.stats.active ?? 0)} · 额度 ${Number(chip.stats.totalQuota ?? 0)}`
+        : (chip.type === "normal" ? "还没有标成普通号的账号" : chip.type === "burner" ? "没有一次性号" : "");
+      if (sub) btn.append(el("span", "group-chip-sub", sub));
+      btn.addEventListener("click", () => {
+        setTypeFilter(chip.type && listState.type === chip.type ? "" : chip.type);
+      });
+      host.append(btn);
+    }
+    // 账号列表的类型下拉同步数量与当前选中值。
+    const select = $("poolTypeFilter");
+    if (select && select.options.length >= 3) {
+      select.options[0].textContent = `全部类型 (${accounts.length})`;
+      select.options[1].textContent = `普通号 (${normal.total ?? 0})`;
+      select.options[2].textContent = `一次性号 (${burner.total ?? 0})`;
+      select.value = listState.type;
+    }
+  }
+
+  function renderMeta(accounts) {
+    const qs = groupStatsOf(listState.type);
     const confirmed = accounts.filter((a) => tokenBadge(a).confirmed).length;
     if (!accounts.length) {
       // 下面紧跟着就是「号池里还没有账号」的空态卡，这里只报事实，不再重复引导语。
       $("overviewMeta").textContent = "号池暂无账号";
       return;
     }
+    const scope = listState.type
+      ? `${GROUP_LABELS[listState.type]} ${Number(qs.total ?? 0)} 个（共 ${accounts.length} 个账号）`
+      : `共 ${accounts.length} 个账号`;
     const parts = [
-      `共 ${accounts.length} 个账号`,
+      scope,
       `Token 已确认 ${confirmed}`,
       `可用 ${Number(qs.active ?? 0)}`,
       `限流 ${Number(qs.limited ?? 0)}`,
@@ -1234,9 +1363,8 @@
   }
 
   function renderCards() {
-    const qs = snapshot?.quotaStats || {};
-    const accounts = accountsOf();
-    const totalAccounts = Number(qs.total ?? accounts.length ?? 0);
+    const qs = groupStatsOf(listState.type);
+    const totalAccounts = Number(qs.total ?? 0);
     const activeAccounts = Number(qs.active ?? 0);
     const limitedAccounts = Number(qs.limited ?? 0);
     const uncheckedAccounts = Number(qs.unchecked ?? 0);
@@ -1265,8 +1393,8 @@
     const host = $("compositionBar");
     if (!host) return;
     host.replaceChildren();
-    const qs = snapshot?.quotaStats || {};
-    const total = Number(qs.total ?? accountsOf().length ?? 0);
+    const qs = groupStatsOf(listState.type);
+    const total = Number(qs.total ?? 0);
     if (!total) {
       host.classList.add("hidden");
       return;
@@ -1309,12 +1437,14 @@
   function renderRecoverable() {
     const host = $("recoverableLine");
     if (!host) return;
-    const qs = snapshot?.quotaStats || {};
+    const qs = groupStatsOf(listState.type);
     const limited = Number(qs.limited ?? 0);
     const renew = Number(qs.needsRenew ?? 0);
-    const deadQuota = Number(snapshot?.deadBreakdown?.quota ?? 0);
+    const deadQuota = listState.type
+      ? Number(snapshot?.groups?.[listState.type]?.deadBreakdown?.quota ?? 0)
+      : Number(snapshot?.deadBreakdown?.quota ?? 0);
     const total = limited + renew + deadQuota;
-    if (!accountsOf().length) {
+    if (!accountsOf().length || (listState.type && !Number(qs.total ?? 0))) {
       host.textContent = "";
       return;
     }
@@ -1331,15 +1461,15 @@
   }
 
   function renderHint() {
-    const qs = snapshot?.quotaStats || {};
+    const qs = groupStatsOf(listState.type);
     const accounts = accountsOf();
     const hint = $("statsHint");
-    const totalAccounts = Number(qs.total ?? accounts.length ?? 0);
+    const totalAccounts = Number(qs.total ?? 0);
     const activeAccounts = Number(qs.active ?? 0);
     const limitedAccounts = Number(qs.limited ?? 0);
     const uncheckedAccounts = Number(qs.unchecked ?? 0);
     const erroredAccounts = Number(qs.errored ?? 0);
-    if (!accounts.length) {
+    if (!accounts.length || !totalAccounts) {
       hint.classList.add("hidden");
       hint.textContent = "";
     } else if (erroredAccounts > 0 && activeAccounts === 0) {
@@ -1565,7 +1695,9 @@
   function renderDeadGroups() {
     const host = $("deadGroups");
     host.replaceChildren();
-    const breakdown = snapshot?.deadBreakdown || {};
+    const breakdown = listState.type
+      ? (snapshot?.groups?.[listState.type]?.deadBreakdown || {})
+      : (snapshot?.deadBreakdown || {});
     const accounts = accountsOf();
     const groups = Object.entries(DEAD_GROUP_INFO)
       .map(([key, info]) => ({ key, ...info, count: Number(breakdown[key] || 0) }))
@@ -1585,7 +1717,9 @@
         selectedIds.clear();
         if (deadFilter) {
           for (const a of accounts) {
-            if (a.deadReason === deadFilter && a.id) selectedIds.add(a.id);
+            if (a.deadReason !== deadFilter || !a.id) continue;
+            if (listState.type && accountGroupOf(a) !== listState.type) continue;
+            selectedIds.add(a.id);
           }
         }
         renderDeadGroups();
@@ -1824,6 +1958,11 @@
     toggle.addEventListener("click", () => setGroupCollapsed(group.key, !collapsed));
 
     const note = el("span", "group-note", group.note);
+    if (group.type) {
+      const active = items.filter((a) => a.quotaStatus === "available").length;
+      const quota = items.reduce((sum, a) => sum + Math.max(0, quotaNum(a)), 0);
+      note.textContent = `${group.note} · 可用 ${active} · 额度 ${quota}`;
+    }
     const pickGroup = el("button", "group-pick");
     pickGroup.type = "button";
     pickGroup.textContent = "选本组";
@@ -1848,6 +1987,7 @@
     const info = $("poolFilterInfo");
     if (info) {
       const parts = [];
+      if (listState.type) parts.push(`当前只看：${GROUP_LABELS[listState.type]}`);
       if (accounts.length && rows.length !== accounts.length) parts.push(`筛选出 ${rows.length} / ${accounts.length} 个`);
       const groupDefs = listState.group === "type" ? POOL_TYPE_GROUPS : POOL_GROUPS;
       const collapsed = groupDefs.filter((g) => collapsedGroups.has(g.key)).length;
@@ -1864,7 +2004,15 @@
     }
     if (!rows.length) {
       const tr = el("tr");
-      const td = el("td", "stats-empty", "没有匹配的账号 · 换个关键词试试");
+      const searching = Boolean(listState.query.trim());
+      const emptyText = searching
+        ? `没有匹配的账号 · 换个关键词试试`
+        : listState.type === "normal"
+          ? "还没有标成「普通号」的账号 · 导入时在「这批账号归类」里选普通号，或勾选账号后点批量栏的「普通号」"
+          : listState.type === "burner"
+            ? "还没有一次性号"
+            : "没有匹配的账号 · 换个关键词试试";
+      const td = el("td", "stats-empty", emptyText);
       td.colSpan = 8;
       tr.append(td);
       tbody.replaceChildren(tr);
@@ -3581,6 +3729,7 @@
 
     // 调度策略：保存按钮 + 批量分级。
     $("policySave")?.addEventListener("click", () => { void savePolicy(); });
+    $("policyNormalWeight")?.addEventListener("input", renderGroupWeightPreview);
     $("sweepSave")?.addEventListener("click", () => { void savePolicy(); });
     $("sweepRunNow")?.addEventListener("click", () => { void runSweepNow(); });
     $("sweepApplyRecommend")?.addEventListener("click", applySweepRecommend);
@@ -3837,11 +3986,7 @@
       renderBatchBar();
     });
     $("poolTypeFilter")?.addEventListener("change", (event) => {
-      listState.type = event.target.value === "normal" || event.target.value === "burner"
-        ? event.target.value
-        : "";
-      renderTable();
-      renderBatchBar();
+      setTypeFilter(event.target.value);
     });
     $("poolSortSelect")?.addEventListener("change", (event) => {
       const preset = SORT_PRESETS[event.target.value] || SORT_PRESETS.default;

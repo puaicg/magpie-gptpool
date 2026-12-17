@@ -56,6 +56,8 @@
           <p class="empty-cta-hint">格式：<code>邮箱----密码----2FA密钥</code>，分隔符写 <code>----</code>、<code>---</code> 或 <code>--</code> 都认</p>
         </div>
 
+        <div id="poolGroupChips" class="group-chips" role="group" aria-label="按账号分组查看与管理"></div>
+
         <div class="section-head with-top">
           <h3>额度与账号健康</h3>
           <span class="muted tiny">实时读取 ChatGPT Web 端的 <code>image_gen</code> 额度；失效分类只影响派活，账号仍在池里，点 chip 可只选这一类</span>
@@ -470,7 +472,7 @@
 
         <article class="settings-card with-top">
           <h3>调度策略</h3>
-          <p class="settings-note">权重怎么算。<strong>默认全部关闭</strong> —— 关着的时候选号行为和 0.10.x 完全一致。改完立刻生效，下一次请求就按新策略选号，不用重启宿主。</p>
+          <p class="settings-note">权重怎么算。<strong>默认全部关闭</strong> —— 关着的时候选号行为和 0.10.x 完全一致。改完立刻生效，下一次请求就按新策略选号，不用重启宿主。「普通号保护」三项默认开启（倍率 1 = 与一次性号同权），只作用于标成普通号的账号；分组在总览顶部切换与批量设置。</p>
           <div class="settings-row policy-flags">
             <label class="inline-check"><input type="checkbox" id="policyTierAuto"> <span>自动分级进权重</span></label>
             <label class="inline-check"><input type="checkbox" id="policyEwma"> <span>EWMA 成功率加权</span></label>
@@ -495,9 +497,14 @@
             <label class="inline-check"><input type="checkbox" id="policyRespectPreferred"> <span>首选号可领跑</span></label>
           </div>
           <div class="settings-row policy-flags">
+            <span class="policy-subhead">普通号保护</span>
             <label class="filter-field">普通号权重倍率 <input id="policyNormalWeight" type="number" step="0.05" min="0.05" max="5" class="num-input" title="普通号在混合轮换中的权重倍率；1 = 与一次性号同权"></label>
             <label class="inline-check"><input type="checkbox" id="policyProtectFallback"> <span>普通号不参与失败兜底</span></label>
             <label class="inline-check"><input type="checkbox" id="policyProtectDelete"> <span>批量删除默认跳过普通号</span></label>
+          </div>
+          <p class="settings-hint" id="policyGroupHint"></p>
+          <div class="settings-row policy-flags">
+            <label class="inline-check"><input type="checkbox" id="policyRefreshOnImport"> <span>导入后立即用 refresh_token 刷新 Token（仅卡密 / AT 复用入池的号；只续期，不跑密码 / MFA）</span></label>
           </div>
           <div class="settings-row">
             <label class="filter-field">S <input id="policyWeightS" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>

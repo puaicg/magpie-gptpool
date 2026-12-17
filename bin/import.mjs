@@ -16,6 +16,7 @@ const showHelp = () => {
   --skip-invalid                       跳过格式错误行，仅导入有效账号
   --mode pool                          仅支持独立 HTTP Token 号池（默认）
   --group normal|burner                这批账号归类：普通号 / 一次性号（默认 burner）
+  --no-refresh                         导入后不自动用 refresh_token 刷新 Token（默认会刷一次）
   --i-own-these-accounts               确认账号归属/管理权
   --help                               查看帮助
 
@@ -34,6 +35,7 @@ else {
       file,
       mode: get("--mode") || "pool",
       group: get("--group") || "burner",
+      refreshOnImport: !args.includes("--no-refresh"),
       proxy: get("--proxy") || "",
       skipInvalid: args.includes("--skip-invalid"),
       dryRun: args.includes("--dry-run"),
