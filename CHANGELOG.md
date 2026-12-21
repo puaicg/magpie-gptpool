@@ -4,6 +4,17 @@
 新功能与修复进 patch。每个版本打 `v<version>` tag，Magpie 里看的是 commit，界面页脚和
 `/api/health` 里的 `version` 才是这个号。
 
+## [0.12.17] - 2026-12-21
+
+### 修复
+
+- **直连生图请求不进「图片资源」**：以前只有 `chat/completions` 桥接会调用 `saveImage()` 落盘，直连 `/images/generations` / `/images/edits`（Magpie 画图、API 客户端）返回 `b64_json` 后磁盘上没有文件，图片列表扫不到。现在 `poolFetch` 的图片接口成功后统一落盘（不改响应体；落盘失败只记日志、不影响返回），桥接内部转发关闭重复落盘，保证一张图只存一份（`lib/codex-pool.mjs`）。
+
+### 改进
+
+- **设置页信息架构**：拆成「图片与清理 / 定时巡检 / 调度与分组」三组切换，长说明压缩为一行，开关改成整行可点的卡片，巡检与权重的低频选项折叠进「高级选项」；保存反馈统一显示在页头状态位，刷新按钮也会重新读取策略（`gui/dashboard.html` / `gui/style.css` / `gui/app.js`）。
+- **统一日志显示账号类型**：账号列在槽位号旁增加「普通号 / 一次性号」徽章；请求日志新增 `group` 白名单字段，账号被移除后历史记录仍保留类型（`lib/request-log.mjs` / `lib/codex-pool.mjs` / `gui/app.js`）。
+
 ## [0.12.16] - 2026-12-17
 
 **导入兼容第三方工具导出：Sub2API 整包、CPA/Codex 导出 JSON，以及「链接在前、2FA 在后」的 TXT 行。**

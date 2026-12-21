@@ -59,6 +59,8 @@ const rows = demo.map((a, i) => ({
   email: a.email,
   accessToken: a.expired ? expiredToken : validToken,
   updatedAt: daysAgo(i % 3),
+  // 分组交替：统一日志的账号列旁边能看到「普通号 / 一次性号」两种徽章。
+  group: i % 3 === 0 ? "normal" : "burner",
   line: i + 1,
 }));
 

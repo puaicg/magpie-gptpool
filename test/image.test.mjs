@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -26,6 +26,7 @@ import {
 } from "../lib/pool-stats.mjs";
 import { accountSlotTag, buildSlotAuthBody } from "../lib/pool-connection.mjs";
 import { GPTFreePoolPlugin } from "../index.mjs";
+import { clearRequestLog, recentRequests } from "../lib/request-log.mjs";
 
 const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 function jwt(delta, email = "a@example.com") {
@@ -147,6 +148,72 @@ test("local bridge: chat/completions with an image model goes through /images/ge
     assert.equal(lines[0].replace(/^!\[image\]\(|\)$/g, ""), lines[1]);
     const saved = await readFile(join(dir, lines[1].replace(/^\/img\//, "")));
     assert.equal(saved.length > 0, true);
+  } finally {
+    delete process.env.MAGPIE_GPTFREE_IMAGE_DIR;
+    delete process.env.MAGPIE_GPTFREE_HOME;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("direct /images/generations persists generated images into the image directory (and keeps b64_json)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gptfree-direct-image-"));
+  process.env.MAGPIE_GPTFREE_IMAGE_DIR = dir;
+  process.env.MAGPIE_GPTFREE_HOME = dir;
+  clearRequestLog();
+  try {
+    const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
+    const account = {
+      email: "direct@example.com", password: "p", totp: seed, group: "normal",
+      accessToken: jwt(3600, "direct@example.com"),
+    };
+    const res = await poolFetch(CODEX_BASE + "/images/generations", {
+      method: "POST",
+      body: JSON.stringify({ model: "gpt-image-2", prompt: "a cat" }),
+    }, {
+      read: async () => [account],
+      runWorker: async () => ({ ok: true, created: 1, data: [{ b64_json: png }] }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    // 响应体保持原样：调用方仍拿得到 b64_json。
+    assert.equal(body.data[0].b64_json, png);
+    // 图片已经落盘，面板「图片资源」能扫到。
+    const files = await readdir(dir);
+    assert.equal(files.filter((name) => name.endsWith(".png")).length, 1);
+    // 请求日志带上账号类型，统一日志才能显示「普通号 / 一次性号」。
+    const logged = recentRequests({ limit: 10 }).items.find((item) => item.tag);
+    assert.equal(logged?.group, "normal");
+  } finally {
+    clearRequestLog();
+    delete process.env.MAGPIE_GPTFREE_IMAGE_DIR;
+    delete process.env.MAGPIE_GPTFREE_HOME;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("chat/completions bridge persists an image exactly once (no duplicate file in image list)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gptfree-bridge-once-"));
+  process.env.MAGPIE_GPTFREE_IMAGE_DIR = dir;
+  process.env.MAGPIE_GPTFREE_HOME = dir;
+  try {
+    const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
+    const account = {
+      email: "bridge@example.com", password: "p", totp: seed,
+      accessToken: jwt(3600, "bridge@example.com"),
+    };
+    const res = await poolFetch(CODEX_BASE + "/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gpt-image-2", messages: [{ role: "user", content: "a cat" }] }),
+    }, {
+      read: async () => [account],
+      runWorker: async () => ({ ok: true, created: 1, data: [{ b64_json: png }] }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.match(body.choices[0].message.content, /\/img\/[A-Za-z0-9._-]+\.png/);
+    const files = await readdir(dir);
+    assert.equal(files.filter((name) => name.endsWith(".png")).length, 1,
+      "桥接与直连接口只能有一处落盘，否则图片列表会出现两份");
   } finally {
     delete process.env.MAGPIE_GPTFREE_IMAGE_DIR;
     delete process.env.MAGPIE_GPTFREE_HOME;

@@ -975,6 +975,22 @@
     renderPolicy();
   }
 
+  // 设置页三个分类一次只显示一组，避免一屏堆满选项。
+  // 状态只放内存（沙箱页不允许浏览器本地存储），切换 tab 再回来仍停在上次看的那组。
+  let settingsSection = "images";
+  function setSettingsSection(name) {
+    const next = ["images", "sweep", "policy"].includes(name) ? name : "images";
+    settingsSection = next;
+    document.querySelectorAll(".settings-nav-btn").forEach((button) => {
+      const on = button.dataset.settingsSection === next;
+      button.classList.toggle("is-on", on);
+      button.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    document.querySelectorAll("[data-settings-panel]").forEach((panel) => {
+      panel.classList.toggle("hidden", panel.dataset.settingsPanel !== next);
+    });
+  }
+
   // ---------- 调度策略 ----------
   // 策略决定权重怎么算。默认全部关闭，关着的时候选号和 0.10.x 逐位一致 ——
   // 所以这个面板上每一个勾都是「真的会改变流量分配」的开关，不能随便点。
@@ -1067,7 +1083,10 @@
       const node = $(id);
       if (node) node.disabled = locked;
     }
-    if (locked) $("policyStatus").textContent = "策略被环境变量锁定，面板上改不了";
+    if (locked) {
+      $("policyStatus").textContent = "策略被环境变量锁定，面板上改不了";
+      $("settingsStatus").textContent = "策略被环境变量锁定，面板上改不了";
+    }
   }
 
   function renderSweep() {
@@ -1272,12 +1291,17 @@
       const result = await api("policy", body);
       policyState = { ...policyState, policy: result.policy };
       renderPolicy();
+      // 保存按钮分属「定时巡检」「调度与分组」两组，反馈统一写到页头状态位，
+      // 避免在另一组里点了保存却看不到任何回应。
+      $("settingsStatus").textContent = "已保存，下一次请求生效";
       $("policyStatus").textContent = "已保存，下一次请求生效";
       await refreshData({ quiet: true });
       // 覆盖率随策略变化（每轮数量 / 上限），保存后重新读一次。
       await loadPolicy();
     } catch (error) {
-      $("policyStatus").textContent = error.message || "保存失败";
+      const message = error.message || "保存失败";
+      $("settingsStatus").textContent = "保存失败：" + message;
+      $("policyStatus").textContent = message;
     }
   }
 
@@ -2897,6 +2921,25 @@
     return map;
   }
 
+  /** 槽位号 → 账号类型（普通号 / 一次性号），统一日志账号列旁边要显示。 */
+  function slotGroupMap() {
+    const map = new Map();
+    for (const account of accountsOf()) {
+      if (account.slotTag) map.set(account.slotTag, accountGroupOf(account));
+    }
+    return map;
+  }
+
+  function accountGroupPill(group) {
+    const key = group === "normal" ? "normal" : "burner";
+    const pill = el("span", "pill log-group-pill " + (key === "normal" ? "plan" : "neutral"),
+      GROUP_LABELS[key]);
+    pill.title = key === "normal"
+      ? "普通号：正规邮箱 / 已完成邮箱验证"
+      : "一次性号：批量导入的消耗号";
+    return pill;
+  }
+
   /** 错误码 → pill 颜色：号废了用 bad，临时的（限流/额度/超时/上游回文字）用 warn。 */
   function errorPillClass(code) {
     const value = String(code || "");
@@ -3067,6 +3110,7 @@
         at: event.at,
         type: "pool",
         who: event.tag || "",
+        group: event.group || "",
         // 池事件里只有 *.error / sweep.guard 是失败；其余是「发生了什么」，不算错。
         ok: event.ok !== false && !String(event.kind).endsWith(".error") && event.kind !== "sweep.guard",
         ms: typeof event.ms === "number" ? event.ms : null,
@@ -3085,6 +3129,7 @@
         at: entry.at,
         type: entry.kind === "text" ? "text" : "image",
         who: entry.tag || "",
+        group: entry.group || "",
         ok: entry.ok === true,
         ms: typeof entry.ms === "number" ? entry.ms : null,
         text: bits.join(" · ") || "—",
@@ -3100,6 +3145,7 @@
         at: entry.at,
         type: "imageError",
         who: entry.tag || entry.email || "",
+        group: entry.group || "",
         ok: false,
         ms: typeof entry.ms === "number" ? entry.ms : null,
         text: bits.join(" · "),
@@ -3167,6 +3213,7 @@
       body.append(row);
       return;
     }
+    const groupMap = slotGroupMap();
     for (const item of rows.slice(0, 300)) {
       const row = el("tr");
       const time = el("td", "log-time", formatShortTime(item.at));
@@ -3174,8 +3221,17 @@
       const typeTd = el("td", "");
       typeTd.append(el("span", "pill " + (LOG_SOURCE_CLASS[item.type] || "neutral"),
         LOG_SOURCE_TEXT[item.type] || item.type));
-      const who = el("td", "log-who", item.who || "—");
-      if (item.who) who.title = item.who;
+      const who = el("td", "log-who");
+      if (item.who) {
+        who.title = item.who;
+        const cell = el("span", "log-who-cell");
+        cell.append(el("span", "acct-name", item.who));
+        const group = item.group || groupMap.get(item.who) || "";
+        if (group) cell.append(accountGroupPill(group));
+        who.append(cell);
+      } else {
+        who.textContent = "—";
+      }
       const result = el("td", "");
       result.append(el("span", "pill " + (item.ok ? "good" : "bad"), logResultText(item)));
       const ms = el("td", "log-num", logDuration(item.ms));
@@ -3788,7 +3844,12 @@
     };
     $("goImport").addEventListener("click", openImport);
     $("goImportEmpty")?.addEventListener("click", openImport);
-    $("goSettingsFromImages")?.addEventListener("click", () => tab("settings"));
+    $("goSettingsFromImages")?.addEventListener("click", () => {
+      setSettingsSection("images");
+      tab("settings");
+    });
+    document.querySelectorAll(".settings-nav-btn").forEach((button) =>
+      button.addEventListener("click", () => setSettingsSection(button.dataset.settingsSection)));
 
     // 调度策略：保存按钮 + 批量分级。
     $("policySave")?.addEventListener("click", () => { void savePolicy(); });
@@ -4143,12 +4204,13 @@
     });
 
     // ---------- 设置页 ----------
+    setSettingsSection(settingsSection);
     $("settingsRefresh")?.addEventListener("click", async () => {
       $("settingsStatus").textContent = "正在刷新…";
       try {
         await refreshData({ quiet: true });
-        await Promise.all([loadCleanupLog(), loadImageErrorLog()]);
-        $("settingsStatus").textContent = "";
+        await Promise.all([loadCleanupLog(), loadImageErrorLog(), loadPolicy()]);
+        $("settingsStatus").textContent = "已重新读取设置";
       } catch (err) {
         $("settingsStatus").textContent = "刷新失败：" + err.message;
       }
@@ -4259,8 +4321,14 @@
       $("pasteAccounts").focus();
     } else {
       // 深链：#tab=runLogs / #tab=settings 直接落到对应页，方便排查时收藏。
-      const hashTab = new URLSearchParams(location.hash.replace(/^#/, "")).get("tab");
-      if (["stats", "images", "runLogs", "settings"].includes(hashTab)) tab(hashTab);
+      // 设置页还可带 section=images|sweep|policy 直达某一组。
+      const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+      const hashTab = hashParams.get("tab");
+      if (["stats", "images", "runLogs", "settings"].includes(hashTab)) {
+        tab(hashTab);
+        const hashSection = hashParams.get("section");
+        if (hashTab === "settings" && hashSection) setSettingsSection(hashSection);
+      }
     }
     updateLineCounter();
     setBusy(false);

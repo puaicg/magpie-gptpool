@@ -403,137 +403,245 @@
             <div id="settingsStatus" class="batch-status tiny" role="status" aria-live="polite"></div>
           </div>
           <div class="pool-actions">
-            <button id="settingsRefresh" type="button" class="btn quiet small" title="重新读取本机设置文件">刷新</button>
+            <button id="settingsRefresh" type="button" class="btn quiet small" title="重新读取本机设置与策略">刷新</button>
           </div>
         </div>
-        <p class="muted tiny">设置存在本机 <code>~/.magpie-gptfree/settings.json</code>，改完立刻生效、不用重启插件宿主。同名环境变量存在时会强制覆盖，这里会置灰并标明。</p>
+        <p class="settings-lede">按用途分成三组，点上面的分类切换。设置存在本机 <code>~/.magpie-gptfree/settings.json</code>，保存后立即生效、不用重启；被环境变量覆盖的项会置灰并注明。</p>
 
-        <div class="settings-grid">
-          <article class="settings-card">
-            <h3>图片回复格式</h3>
-            <p class="settings-note">图片模型经 <code>chat/completions</code> 回复时的正文形态。客户端「复制」复制的是这段正文文本，所以要带一行裸地址。</p>
-            <label class="filter-field">回复格式
-              <select id="settingsReplyMode" aria-label="图片回复格式">
-                <option value="both">图 + 地址</option>
-                <option value="url">只要地址</option>
-                <option value="markdown">只要内联图</option>
-              </select>
-            </label>
-            <p class="settings-hint" id="settingsReplyHint"></p>
-          </article>
+        <div class="settings-nav" role="group" aria-label="设置分类">
+          <button type="button" class="settings-nav-btn is-on" data-settings-section="images" aria-pressed="true">
+            <span class="settings-nav-title">图片与清理</span>
+            <span class="settings-nav-sub">回复格式 · 保留天数 · 手动清理</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-settings-section="sweep" aria-pressed="false">
+            <span class="settings-nav-title">定时巡检</span>
+            <span class="settings-nav-sub">额度复检 · 授权续期 · 判死复活</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-settings-section="policy" aria-pressed="false">
+            <span class="settings-nav-title">调度与分组</span>
+            <span class="settings-nav-sub">普通号保护 · 导入偏好 · 权重</span>
+          </button>
+        </div>
 
-          <article class="settings-card">
-            <h3>自动清理</h3>
-            <p class="settings-note">超过保留天数的图片会被定时清理（每小时最多跑一次），并且只在下面的时段内跑 —— 清理要先扫一遍目录，避开生图高峰更稳。</p>
-            <div class="settings-row">
-              <label class="filter-field">保留
-                <select id="settingsRetention" aria-label="图片保留天数"></select>
+        <div class="settings-section" data-settings-panel="images">
+          <div class="settings-grid">
+            <article class="settings-card">
+              <div class="settings-card-head">
+                <h3>图片回复格式</h3>
+                <span class="settings-tag">自动保存</span>
+              </div>
+              <p class="settings-note">图片模型经 <code>chat/completions</code> 回复时的正文形态。</p>
+              <label class="setting-field">回复格式
+                <select id="settingsReplyMode" aria-label="图片回复格式">
+                  <option value="both">图 + 地址</option>
+                  <option value="url">只要地址</option>
+                  <option value="markdown">只要内联图</option>
+                </select>
               </label>
-              <label class="filter-field">时段
-                <select id="settingsCleanupFrom" aria-label="清理时段起始小时"></select>
-                <span aria-hidden="true">–</span>
-                <select id="settingsCleanupTo" aria-label="清理时段结束小时"></select>
+              <p class="settings-hint" id="settingsReplyHint"></p>
+            </article>
+
+            <article class="settings-card">
+              <div class="settings-card-head">
+                <h3>自动清理</h3>
+                <span class="settings-tag">自动保存</span>
+              </div>
+              <p class="settings-note">超过保留天数的图片每小时最多清理一次，只在指定时段执行。</p>
+              <div class="setting-fields">
+                <label class="setting-field">保留时长
+                  <select id="settingsRetention" aria-label="图片保留天数"></select>
+                </label>
+                <label class="setting-field">清理时段
+                  <span class="range-pair">
+                    <select id="settingsCleanupFrom" aria-label="清理时段起始小时"></select>
+                    <span aria-hidden="true">至</span>
+                    <select id="settingsCleanupTo" aria-label="清理时段结束小时"></select>
+                  </span>
+                </label>
+              </div>
+              <p class="settings-hint" id="settingsRetentionHint"></p>
+            </article>
+          </div>
+
+          <article class="settings-card settings-card-danger">
+            <div class="settings-card-head">
+              <h3>立即清理</h3>
+              <span class="settings-tag warn">不可恢复</span>
+            </div>
+            <p class="settings-note">临时腾空间：删除早于 N 天的图片，不受保留天数与时段限制，也不会改动上面的全局设置。</p>
+            <div class="settings-row">
+              <label class="setting-field">清理早于
+                <span class="inline-num"><input id="settingsPurgeDays" type="number" min="1" max="3650" value="30" class="num-input"> 天</span>
+              </label>
+              <button id="settingsPurge" type="button" class="btn secondary small">执行清理</button>
+              <span id="settingsPurgeStatus" class="batch-status" role="status" aria-live="polite"></span>
+            </div>
+          </article>
+        </div>
+
+        <div class="settings-section hidden" data-settings-panel="sweep">
+          <article class="settings-card settings-card-flat" id="sweepCard">
+            <div class="settings-card-head">
+              <h3>定时巡检</h3>
+              <span class="settings-tag">改完点保存</span>
+            </div>
+            <p class="settings-note">自动检查额度快照过期的账号，把额度归零或授权过期的号捞回来。只探测额度与续期，<strong>不跑密码 / MFA</strong>。</p>
+            <div class="setting-fields">
+              <label class="setting-toggle setting-span-2">
+                <input type="checkbox" id="policySweepEnabled">
+                <span><b>启用定时巡检</b><small>关闭后只能手动点「立即巡检」</small></span>
+              </label>
+              <label class="setting-field">间隔（分钟）
+                <input id="policySweepInterval" type="number" min="1" max="1440" class="num-input">
+              </label>
+              <label class="setting-field">每轮查额度数
+                <input id="policySweepLimit" type="number" min="1" max="50" class="num-input">
               </label>
             </div>
-            <p class="settings-hint" id="settingsRetentionHint"></p>
+            <details class="settings-advanced">
+              <summary>高级选项 · 授权续期 / 自动扩容 / 判死复活</summary>
+              <div class="setting-fields">
+                <label class="setting-field">每轮续期数
+                  <input id="policySweepAuthLimit" type="number" min="0" max="10" class="num-input">
+                </label>
+                <label class="setting-field">授权处理
+                  <select id="policySweepAuthMode" class="num-input" title="决定巡检时要不要碰授权">
+                    <option value="off">只查额度（不登录）</option>
+                    <option value="on_error">额度异常时重登</option>
+                    <option value="refresh">额外续期过期授权（推荐）</option>
+                  </select>
+                </label>
+                <label class="setting-field">每轮上限
+                  <input id="policySweepMaxLimit" type="number" min="1" max="30" class="num-input">
+                </label>
+                <label class="setting-field">判死复活（小时）
+                  <input id="policySweepDeadRetryHours" type="number" min="0" max="720" class="num-input" title="0 = 不自动重试">
+                </label>
+                <label class="setting-toggle setting-span-2">
+                  <input type="checkbox" id="policySweepAutoScale">
+                  <span><b>按待检量自动扩容</b><small>每轮数量随待检账号增加，但不超过上面的上限</small></span>
+                </label>
+              </div>
+            </details>
+            <div class="sweep-summary">
+              <p class="settings-hint" id="sweepCoverage"></p>
+              <p class="settings-hint" id="sweepStatus"></p>
+            </div>
+            <div class="settings-actions">
+              <button id="sweepSave" type="button" class="btn primary small">保存巡检设置</button>
+              <button id="sweepRunNow" type="button" class="btn secondary small">立即巡检</button>
+              <button id="sweepApplyRecommend" type="button" class="btn quiet small">应用推荐值</button>
+            </div>
+            <p class="settings-hint">判死规则：同一错误码连续 3 次判「额度连续失败」；30 分钟内同码涉及 ≥3 个账号视为上游故障，本轮不判死。判死后按上方小时数慢速复活，成功自动归队。</p>
           </article>
         </div>
 
-        <article class="settings-card with-top" id="sweepCard">
-          <h3>定时巡检</h3>
-          <p class="settings-note">按恢复价值挑号：额度归零且已过重置时间 → 从未检测 → 连续失败待定 → 快照过期 → 判死待复活。额度探测不登录；只有「本地 token 过期且带 refresh_token」的号会被主动续期，<strong>绝不跑密码 / MFA</strong>。</p>
-          <div class="settings-row policy-flags">
-            <label class="inline-check"><input type="checkbox" id="policySweepEnabled"> <span>启用定时巡检</span></label>
-            <label class="filter-field">间隔（分钟） <input id="policySweepInterval" type="number" min="1" max="1440" class="num-input"></label>
-            <label class="filter-field">每轮查额度 <input id="policySweepLimit" type="number" min="1" max="50" class="num-input"></label>
-            <label class="filter-field">每轮续期 <input id="policySweepAuthLimit" type="number" min="0" max="10" class="num-input"></label>
-          </div>
-          <div class="settings-row policy-flags">
-            <label class="filter-field">授权处理
-              <select id="policySweepAuthMode" class="num-input" title="决定巡检时要不要碰授权">
-                <option value="off">只查额度（不登录）</option>
-                <option value="on_error">额度异常时重登</option>
-                <option value="refresh">额外续期过期授权（推荐）</option>
-              </select>
-            </label>
-            <label class="inline-check"><input type="checkbox" id="policySweepAutoScale"> <span>按待检量自动扩容</span></label>
-            <label class="filter-field">上限 <input id="policySweepMaxLimit" type="number" min="1" max="30" class="num-input"></label>
-            <label class="filter-field">判死复活（小时） <input id="policySweepDeadRetryHours" type="number" min="0" max="720" class="num-input" title="0 = 不自动重试"></label>
-          </div>
-          <p class="settings-hint" id="sweepCoverage"></p>
-          <div class="settings-row">
-            <button id="sweepRunNow" type="button" class="btn secondary small">立即巡检</button>
-            <button id="sweepApplyRecommend" type="button" class="btn quiet small">应用推荐值</button>
-            <button id="sweepSave" type="button" class="btn secondary small">保存巡检设置</button>
-            <span id="sweepStatus" class="batch-status" role="status" aria-live="polite"></span>
-          </div>
-          <p class="settings-hint">同一错误码连续 3 次才判「额度连续失败」；同一错误码在 30 分钟内涉及 ≥3 个账号时视为上游系统性故障，本轮不计判死。判死后 24 小时（可关）允许慢速重试一次，成功自动复活。</p>
-        </article>
+        <div class="settings-section hidden" data-settings-panel="policy">
+          <div class="settings-grid">
+            <article class="settings-card">
+              <div class="settings-card-head">
+                <h3>普通号保护</h3>
+                <span class="settings-tag">改完点保存</span>
+              </div>
+              <p class="settings-note">只作用于标成「普通号」的账号，一次性号不受影响。</p>
+              <label class="setting-field">普通号权重倍率
+                <input id="policyNormalWeight" type="number" step="0.05" min="0.05" max="5" class="num-input" title="普通号在混合轮换中的权重倍率；1 = 与一次性号同权">
+              </label>
+              <div class="setting-toggles">
+                <label class="setting-toggle">
+                  <input type="checkbox" id="policyProtectFallback">
+                  <span><b>不参与失败兜底</b><small>其他号都失败时才轮到普通号</small></span>
+                </label>
+                <label class="setting-toggle">
+                  <input type="checkbox" id="policyProtectDelete">
+                  <span><b>批量删除默认跳过</b><small>避免误删已验证账号</small></span>
+                </label>
+              </div>
+              <p class="settings-hint" id="policyGroupHint"></p>
+            </article>
 
-        <article class="settings-card with-top">
-          <h3>调度策略</h3>
-          <p class="settings-note">权重怎么算。<strong>默认全部关闭</strong> —— 关着的时候选号行为和 0.10.x 完全一致。改完立刻生效，下一次请求就按新策略选号，不用重启宿主。「普通号保护」三项默认开启（倍率 1 = 与一次性号同权），只作用于标成普通号的账号；分组在总览顶部切换与批量设置。</p>
-          <div class="settings-row policy-flags">
-            <label class="inline-check"><input type="checkbox" id="policyTierAuto"> <span>自动分级进权重</span></label>
-            <label class="inline-check"><input type="checkbox" id="policyEwma"> <span>EWMA 成功率加权</span></label>
-            <label class="inline-check"><input type="checkbox" id="policyLatency"> <span>首字节延迟加权</span></label>
-            <label class="inline-check"><input type="checkbox" id="policyHang"> <span>连续卡死降权</span></label>
-            <label class="filter-field">单号并发 <input id="policyInflight" type="number" min="0" max="8" class="num-input" title="同一个号同时允许几个生图 worker。1 = 同一时刻只让一个请求打它；0 = 不限制"></label>
+            <article class="settings-card">
+              <div class="settings-card-head">
+                <h3>导入偏好</h3>
+                <span class="settings-tag">改完点保存</span>
+              </div>
+              <p class="settings-note">只影响之后的导入，不改动池里已有账号。</p>
+              <label class="setting-field">默认导入分组
+                <select id="policyDefaultImportGroup" class="num-input" title="导入页单选初始值；Providers 文件选择器导入与命令行未指定 --group 时也按它走">
+                  <option value="auto">自动识别（推荐）</option>
+                  <option value="normal">普通号</option>
+                  <option value="burner">一次性号</option>
+                </select>
+              </label>
+              <div class="setting-toggles">
+                <label class="setting-toggle">
+                  <input type="checkbox" id="policyRefreshOnImport">
+                  <span><b>导入后立即刷新 Token</b><small>仅卡密 / AT 复用入池的号；只用 refresh_token 续期，不跑密码 / MFA</small></span>
+                </label>
+              </div>
+            </article>
           </div>
-          <div class="settings-row">
-            <span class="filter-field">文本额度取哪个 feature
-              <span id="policyTextFeatures" class="check-group" role="group" aria-label="文本额度 feature"></span>
-            </span>
-          </div>
-          <p class="settings-hint" id="policyTextHint"></p>
-          <div class="settings-row policy-flags">
-            <label class="filter-field">轮转策略
-              <select id="policyStrategy" class="num-input" title="只决定「首选号还算不算数」，权重体系不变">
-                <option value="quotaFirst">按额度优先（首选号过门槛才领跑）</option>
-                <option value="roundRobin">纯轮转（不给首选号特权）</option>
-                <option value="preferred">首选号无条件第一</option>
-              </select>
-            </label>
-            <label class="inline-check"><input type="checkbox" id="policyRespectPreferred"> <span>首选号可领跑</span></label>
-          </div>
-          <div class="settings-row policy-flags">
-            <span class="policy-subhead">普通号保护</span>
-            <label class="filter-field">普通号权重倍率 <input id="policyNormalWeight" type="number" step="0.05" min="0.05" max="5" class="num-input" title="普通号在混合轮换中的权重倍率；1 = 与一次性号同权"></label>
-            <label class="inline-check"><input type="checkbox" id="policyProtectFallback"> <span>普通号不参与失败兜底</span></label>
-            <label class="inline-check"><input type="checkbox" id="policyProtectDelete"> <span>批量删除默认跳过普通号</span></label>
-          </div>
-          <p class="settings-hint" id="policyGroupHint"></p>
-          <div class="settings-row policy-flags">
-            <label class="inline-check"><input type="checkbox" id="policyRefreshOnImport"> <span>导入后立即用 refresh_token 刷新 Token（仅卡密 / AT 复用入池的号；只续期，不跑密码 / MFA）</span></label>
-            <label class="filter-field">默认导入分组
-              <select id="policyDefaultImportGroup" class="num-input" title="导入页单选初始值；Providers 文件选择器导入与命令行未指定 --group 时也按它走">
-                <option value="auto">自动识别（推荐）</option>
-                <option value="normal">普通号</option>
-                <option value="burner">一次性号</option>
-              </select>
-            </label>
-          </div>
-          <div class="settings-row">
-            <label class="filter-field">S <input id="policyWeightS" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
-            <label class="filter-field">A <input id="policyWeightA" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
-            <label class="filter-field">B <input id="policyWeightB" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
-            <label class="filter-field">C <input id="policyWeightC" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
-            <button id="policySave" type="button" class="btn secondary small">保存策略</button>
-            <span id="policyStatus" class="batch-status" role="status" aria-live="polite"></span>
-          </div>
-        </article>
 
-        <article class="settings-card with-top">
-          <h3>立即清理</h3>
-          <p class="settings-note">不受保留天数和清理时段限制，删掉早于 N 天的图片，用来临时腾地方。这次清理不改全局保留天数。</p>
-          <div class="settings-row">
-            <label class="filter-field">清理早于
-              <input id="settingsPurgeDays" type="number" min="1" max="3650" value="30" class="num-input"> 天
-            </label>
-            <button id="settingsPurge" type="button" class="btn secondary small">执行清理</button>
-            <span id="settingsPurgeStatus" class="batch-status" role="status" aria-live="polite"></span>
-          </div>
-        </article>
+          <article class="settings-card">
+            <div class="settings-card-head">
+              <h3>轮转与权重</h3>
+              <span class="settings-tag">默认关闭 · 保守</span>
+            </div>
+            <p class="settings-note">默认不启用加权，选号行为与旧版一致。下面每项开启后都会改变流量分配，不确定时保持关闭即可。</p>
+            <details class="settings-advanced">
+              <summary>高级权重开关 · 自动分级 / EWMA / 延迟 / 卡死降权</summary>
+              <div class="setting-toggles">
+                <label class="setting-toggle">
+                  <input type="checkbox" id="policyTierAuto">
+                  <span><b>自动分级进权重</b><small>按成功画像自动分 S/A/B/C 并加权</small></span>
+                </label>
+                <label class="setting-toggle">
+                  <input type="checkbox" id="policyEwma">
+                  <span><b>EWMA 成功率加权</b><small>近期成功率高的号排前面</small></span>
+                </label>
+                <label class="setting-toggle">
+                  <input type="checkbox" id="policyLatency">
+                  <span><b>首字节延迟加权</b><small>响应快的号排前面</small></span>
+                </label>
+                <label class="setting-toggle">
+                  <input type="checkbox" id="policyHang">
+                  <span><b>连续卡死降权</b><small>连续无响应的号自动降权</small></span>
+                </label>
+              </div>
+              <div class="setting-fields">
+                <label class="setting-field">单号并发
+                  <input id="policyInflight" type="number" min="0" max="8" class="num-input" title="同一个号同时允许几个生图 worker。1 = 同一时刻只让一个请求打它；0 = 不限制">
+                </label>
+                <label class="setting-field">轮转策略
+                  <select id="policyStrategy" class="num-input" title="只决定「首选号还算不算数」，权重体系不变">
+                    <option value="quotaFirst">按额度优先（首选号过门槛才领跑）</option>
+                    <option value="roundRobin">纯轮转（不给首选号特权）</option>
+                    <option value="preferred">首选号无条件第一</option>
+                  </select>
+                </label>
+                <label class="setting-toggle">
+                  <input type="checkbox" id="policyRespectPreferred">
+                  <span><b>首选号可领跑</b><small>仅在「按额度优先」时生效</small></span>
+                </label>
+              </div>
+              <div class="setting-fields setting-fields-block">
+                <span class="setting-label">文本额度按哪些 feature 加权</span>
+                <span id="policyTextFeatures" class="check-group" role="group" aria-label="文本额度 feature"></span>
+                <p class="settings-hint" id="policyTextHint"></p>
+              </div>
+              <div class="setting-fields">
+                <label class="setting-field">S 级权重 <input id="policyWeightS" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
+                <label class="setting-field">A 级权重 <input id="policyWeightA" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
+                <label class="setting-field">B 级权重 <input id="policyWeightB" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
+                <label class="setting-field">C 级权重 <input id="policyWeightC" type="number" step="0.05" min="0.05" max="5" class="num-input"></label>
+              </div>
+            </details>
+            <div class="settings-actions">
+              <button id="policySave" type="button" class="btn primary small">保存策略</button>
+              <span id="policyStatus" class="batch-status" role="status" aria-live="polite"></span>
+            </div>
+          </article>
+        </div>
 
         <p class="footnote with-top">清理日志和生图错误日志已合并到 <button id="goLogs" type="button" class="btn quiet small">运行日志</button> 页。</p>
       </section>

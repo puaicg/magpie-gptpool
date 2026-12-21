@@ -64,6 +64,16 @@ test("unknown and oversized fields are dropped instead of persisted", () => {
   assert.equal(rec.secret, undefined, "未在白名单里的字段不能被写进 ring");
 });
 
+test("request log keeps a whitelisted account group for the unified log", () => {
+  reset();
+  const normal = recordRequest({ kind: "image", email, ok: true, group: "normal" });
+  assert.equal(normal.group, "normal");
+  const burner = recordRequest({ kind: "text", email, ok: true, group: "BURNER" });
+  assert.equal(burner.group, "burner");
+  const invalid = recordRequest({ kind: "image", email, ok: true, group: "admin" });
+  assert.equal(invalid.group, undefined, "未知分组不能写进 ring");
+});
+
 test("seq is monotonic and the since cursor only returns newer entries", () => {
   reset();
   const first = recordRequest({ kind: "image", email, ok: true });
